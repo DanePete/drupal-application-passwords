@@ -1,0 +1,19 @@
+# Level 6 with phpstan-drupal and the deprecation rules (loaded by the
+# extension installer in CI and in the testbed), and no baseline.
+parameters:
+  level: 6
+  fileExtensions:
+    - php
+    - module
+    - inc
+    - install
+    - theme
+    - profile
+  ignoreErrors:
+    # new static() is the Drupal pattern for create() factories.
+    - identifier: new.static
+    # The benchmark is deliberately not named *Test, so no test suite or CI
+    # job discovers it; it is run by hand (see its docblock).
+    -
+      identifier: nonAbstractTestClass.NameNoSuffixTest
+      path: tests/src/Benchmark/AuthenticationBenchmark.php

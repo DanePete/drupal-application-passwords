@@ -1,0 +1,37 @@
+{
+    "name": "drupal/application_passwords",
+    "type": "drupal-module",
+    "description": "Named, revocable per-user API credentials for REST, JSON:API, GraphQL and MCP clients, with optional scopes, expiry and IP limits.",
+    "keywords": [
+        "Drupal",
+        "authentication",
+        "api",
+        "application passwords",
+        "mcp",
+        "personal access tokens"
+    ],
+    "license": "GPL-2.0-or-later",
+    "homepage": "https://www.drupal.org/project/application_passwords",
+    "authors": [
+        {
+            "name": "Dane Petersen (deadnorth)",
+            "homepage": "https://www.drupal.org/u/deadnorth",
+            "role": "Maintainer"
+        }
+    ],
+    "support": {
+        "issues": "https://www.drupal.org/project/issues/application_passwords",
+        "source": "https://git.drupalcode.org/project/application_passwords"
+    },
+    "require": {
+        "php": ">=8.3",
+        "drupal/core": "^11.3 || ^12"
+    },
+    "require-dev": {
+        "drush/drush": "^13 || ^14"
+    },
+    "suggest": {
+        "drush/drush": "Create, list and revoke application passwords from deploy scripts (Drush 13 or later).",
+        "drupal/mcp_server": "Accept application passwords on the MCP endpoint (the bundled MCP route group)."
+    }
+}

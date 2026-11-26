@@ -1,0 +1,36 @@
+################
+# GitLabCI template for Drupal projects.
+#
+# The full documentation is on https://project.pages.drupalcode.org/gitlab_templates/
+################
+include:
+  - project: $_GITLAB_TEMPLATES_REPO
+    ref: $_GITLAB_TEMPLATES_REF
+    file:
+      - '/includes/include.drupalci.main.yml'
+      - '/includes/include.drupalci.variables.yml'
+      - '/includes/include.drupalci.workflows.yml'
+
+################
+# Pipeline configuration variables are defined with default values and
+# descriptions in include.drupalci.variables.yml.
+################
+variables:
+  OPT_IN_TEST_NEXT_MAJOR: '1'
+  OPT_IN_TEST_PREVIOUS_MINOR: '1'
+  OPT_IN_TEST_MAX_PHP: '1'
+
+# Run the main PHPUnit job on each database family Drupal supports, as
+# documented in gitlab_templates ("parallel:matrix" with _TARGET_DB_TYPE and
+# _TARGET_DB_VERSION). The module uses only the entity and database APIs, but
+# it relies on a case-sensitive unique key and on entity queries with OR
+# groups and NULL checks, which is worth proving per driver.
+phpunit:
+  parallel:
+    matrix:
+      - _TARGET_DB_TYPE: 'mysql'
+        _TARGET_DB_VERSION: '8'
+      - _TARGET_DB_TYPE: 'pgsql'
+        _TARGET_DB_VERSION: '16'
+      - _TARGET_DB_TYPE: 'sqlite'
+        _TARGET_DB_VERSION: '3'

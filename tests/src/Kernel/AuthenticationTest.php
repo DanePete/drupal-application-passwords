@@ -1,0 +1,351 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Drupal\Tests\application_passwords\Kernel;
+
+use Drupal\application_passwords\Authentication\Provider\ApplicationPasswordAuth;
+use Drupal\application_passwords\AuthenticatedApplicationPassword;
+use Drupal\application_passwords\CurrentApplicationPasswordInterface;
+use Drupal\application_passwords\Event\ApplicationPasswordAuthenticatedEvent;
+use Drupal\application_passwords\Event\ApplicationPasswordAuthenticationFailedEvent;
+use Drupal\application_passwords\Event\ApplicationPasswordEvents;
+use Drupal\application_passwords\RoutePolicy;
+use Drupal\application_passwords\Token\Token;
+use Drupal\Core\Routing\RouteObjectInterface;
+use Drupal\user\Entity\Role;
+use Drupal\user\RoleInterface;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
+use Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException;
+use Symfony\Component\Routing\Route;
+
+/**
+ * Tests the authentication provider.
+ */
+#[CoversClass(ApplicationPasswordAuth::class)]
+#[Group('application_passwords')]
+#[RunTestsInSeparateProcesses]
+final class AuthenticationTest extends ApplicationPasswordsKernelTestBase {
+
+  /**
+   * Failure events seen, as [reason, password ID].
+   *
+   * @var array<int, array{string, int|null}>
+   */
+  protected array $failures = [];
+
+  /**
+   * {@inheritdoc}
+   */
+  protected function setUp(): void {
+    parent::setUp();
+    $this->container->get('event_dispatcher')->addListener(ApplicationPasswordEvents::AUTHENTICATION_FAILED, function (ApplicationPasswordAuthenticationFailedEvent $event): void {
+      $this->failures[] = [$event->getReason(), $event->getApplicationPasswordId()];
+    });
+  }
+
+  /**
+   * The provider only claims passwords in its own format.
+   */
+  public function testApplies(): void {
+    $provider = $this->container->get('application_passwords.authentication');
+    $token = Token::generate()->toString();
+
+    $this->assertTrue($provider->applies($this->apiRequest($token, 'acme')));
+    $this->assertTrue($provider->applies($this->apiRequest($token, NULL)));
+    $this->assertFalse($provider->applies($this->apiRequest('an ordinary password', 'acme')), 'Left to basic_auth.');
+    $this->assertFalse($provider->applies($this->apiRequest('eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln', NULL)), 'Left to OAuth.');
+    $this->assertFalse($provider->applies(Request::create('https://example.test/')), 'No credentials.');
+    $lowercase = Request::create('https://example.test/', 'GET', [], [], [], ['HTTP_AUTHORIZATION' => 'bearer ' . $token]);
+    $this->assertTrue($provider->applies($lowercase), 'The scheme is case-insensitive.');
+
+    $this->config('application_passwords.settings')->set('accept_bearer', FALSE)->save();
+    $this->assertFalse($provider->applies($this->apiRequest($token, NULL)), 'Bearer tokens can be turned off.');
+    $this->assertTrue($provider->applies($this->apiRequest($token, 'acme')));
+  }
+
+  /**
+   * HTTP Basic and bearer tokens authenticate and record provenance.
+   */
+  public function testSuccess(): void {
+    $owner = $this->createOwner([], 'Acme-Bot');
+    $new = $this->createPassword($owner, ['route_groups' => ['mcp']]);
+    $token = $new->getPassword();
+
+    foreach (['Acme-Bot', 'acme-bot', 'ACME-BOT@EXAMPLE.TEST'] as $username) {
+      $request = $this->apiRequest($token, $username);
+      $account = $this->authenticate($request);
+      $this->assertSame((int) $owner->id(), (int) $account?->id(), $username);
+      $this->assertNull($this->getRefusal($request));
+    }
+
+    $request = $this->apiRequest($token, NULL);
+    $this->assertSame((int) $owner->id(), (int) $this->authenticate($request)?->id());
+    $current = $this->container->get(CurrentApplicationPasswordInterface::class)->get();
+    $this->assertInstanceOf(AuthenticatedApplicationPassword::class, $current);
+    $this->assertSame((int) $new->applicationPassword->id(), $current->id);
+    $this->assertSame($new->applicationPassword->uuid(), $current->uuid);
+    $this->assertSame('bearer', $current->scheme);
+    $this->assertSame(['mcp'], $current->routeGroups);
+    $this->assertSame([
+      'type' => 'application_password',
+      'id' => (int) $new->applicationPassword->id(),
+      'uuid' => $new->applicationPassword->uuid(),
+      'label' => 'Acme sync',
+      'uid' => (int) $owner->id(),
+      'created_by' => NULL,
+    ], $current->toProvenance());
+    $this->assertSame([], $this->failures);
+  }
+
+  /**
+   * Every refusal leaves the request anonymous with the right error.
+   */
+  public function testRefusals(): void {
+    $owner = $this->createOwner([], 'acme-bot');
+    $token = $this->createPassword($owner)->getPassword();
+    $time = $this->container->get('datetime.time');
+
+    // Wrong secret for a real selector: reported with the password's ID.
+    $id = (int) $this->manager->findByToken($token)?->id();
+    $forged = substr($token, 0, 4 + Token::SELECTOR_LENGTH) . str_repeat('Q', Token::SECRET_LENGTH);
+    $forged .= Token::checksum($forged);
+    $this->assertRefused($this->apiRequest($forged, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $id);
+    $request = $this->apiRequest($forged, NULL);
+    $exception = $this->assertRefused($request, UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $id);
+    $this->assertSame('Bearer realm="Acme Widgets", error="invalid_token", error_description="The application password is invalid or revoked"', $exception->getHeaders()['WWW-Authenticate']);
+    // A selector that does not exist.
+    $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
+
+    // Wrong user name: recognized, so the password ID is reported.
+    $exception = $this->assertRefused($this->apiRequest($token, 'northwind'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_USERNAME, $id);
+    $this->assertSame('Basic realm="Acme Widgets", charset="UTF-8"', $exception->getHeaders()['WWW-Authenticate']);
+    $this->assertRefused($this->apiRequest($token, ''), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_USERNAME, $id);
+
+    // Plain HTTP is refused, and does not count towards the flood limit. A
+    // genuine password sent that way is reported by ID, as it was exposed. A
+    // client claiming HTTPS through X-Forwarded-Proto is not believed unless
+    // the site trusts it as a reverse proxy.
+    $this->assertRefused($this->apiRequest($token, 'acme-bot', FALSE), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_INSECURE, $id);
+    $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot', FALSE), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_INSECURE, NULL);
+    $forged_proto = $this->apiRequest($token, 'acme-bot', FALSE);
+    $forged_proto->headers->set('X-Forwarded-Proto', 'https');
+    $this->assertRefused($forged_proto, AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_INSECURE, $id);
+    $this->config('application_passwords.settings')->set('allow_insecure', TRUE)->save();
+    $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot', FALSE)));
+    $this->config('application_passwords.settings')->set('allow_insecure', FALSE)->save();
+
+    // An IP limit.
+    $limited = $this->createPassword($owner, ['allowed_ips' => ['198.51.100.0/24']], 'Limited')->getPassword();
+    $limited_id = (int) $this->manager->findByToken($limited)?->id();
+    $this->assertNotNull($this->authenticate($this->apiRequest($limited, 'acme-bot', TRUE, '198.51.100.7')));
+    $this->assertRefused($this->apiRequest($limited, 'acme-bot', TRUE, '203.0.113.10'), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_IP, $limited_id);
+
+    // A subscriber can refuse.
+    $deny = static function (ApplicationPasswordAuthenticatedEvent $event): void {
+      if ($event->getRequest()->headers->has('X-Acme-Freeze')) {
+        $event->deny('change freeze');
+      }
+    };
+    $this->container->get('event_dispatcher')->addListener(ApplicationPasswordEvents::AUTHENTICATED, $deny);
+    $frozen = $this->apiRequest($token, 'acme-bot');
+    $frozen->headers->set('X-Acme-Freeze', '1');
+    $this->assertRefused($frozen, AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_DENIED, $id);
+    $this->container->get('event_dispatcher')->removeListener(ApplicationPasswordEvents::AUTHENTICATED, $deny);
+
+    // The owner losing the permission switches passwords off, not deletes.
+    $role_id = $owner->getRoles(TRUE)[0];
+    $role = Role::load($role_id);
+    $this->assertInstanceOf(RoleInterface::class, $role);
+    $role->revokePermission('use application passwords')->save();
+    $this->assertRefused($this->apiRequest($token, 'acme-bot'), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_ACCOUNT, $id);
+    $role->grantPermission('use application passwords')->save();
+    $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot')));
+
+    // Expired, a second after the expiry.
+    $expiring = $this->createPassword($owner, ['expires' => $time->getCurrentTime() + 3600], 'Expiring')->getPassword();
+    $expiring_id = (int) $this->manager->findByToken($expiring)?->id();
+    $this->assertNotNull($this->authenticate($this->apiRequest($expiring, 'acme-bot')));
+    AdjustableTime::$offset = 3600;
+    $exception = $this->assertRefused($this->apiRequest($expiring, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_EXPIRED, $expiring_id);
+    $this->assertSame('This application password has expired.', $exception->getMessage());
+  }
+
+  /**
+   * Revocation and blocking take effect on the very next request.
+   *
+   * The entity is loaded (and its persistent cache warmed) by a successful
+   * request first, so a stale cache would let the revoked password through.
+   */
+  public function testRevocationTakesEffectOnNextRequest(): void {
+    $owner = $this->createOwner([], 'acme-bot');
+    $new = $this->createPassword($owner);
+    $token = $new->getPassword();
+
+    $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot')));
+    $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot')));
+    $this->manager->revoke($new->applicationPassword, ApplicationPasswordEvents::REASON_OWNER);
+    $this->assertRefused($this->apiRequest($token, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
+
+    $second = $this->createPassword($owner, [], 'Second')->getPassword();
+    $this->assertNotNull($this->authenticate($this->apiRequest($second, 'acme-bot')));
+    $owner->block()->save();
+    $this->assertRefused($this->apiRequest($second, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
+    $this->assertSame(0, $this->manager->countForUser((int) $owner->id()), 'Blocking revoked the passwords.');
+  }
+
+  /**
+   * A trusted reverse proxy's X-Forwarded-Proto is believed.
+   */
+  public function testTrustedProxyHttps(): void {
+    $owner = $this->createOwner([], 'acme-bot');
+    $token = $this->createPassword($owner)->getPassword();
+    $request = $this->apiRequest($token, 'acme-bot', FALSE, '10.0.0.5');
+    $request->headers->set('X-Forwarded-Proto', 'https');
+    $request->headers->set('X-Forwarded-For', '203.0.113.77');
+    // What ReverseProxyMiddleware does when $settings['reverse_proxy'] is on.
+    Request::setTrustedProxies(['10.0.0.5'], Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PROTO);
+    try {
+      $this->assertTrue($request->isSecure());
+      $this->assertSame('203.0.113.77', $request->getClientIp());
+      $this->assertNotNull($this->authenticate($request));
+    }
+    finally {
+      Request::setTrustedProxies([], 0);
+    }
+  }
+
+  /**
+   * Flood control never locks a genuine password out.
+   *
+   * Wrong secrets for real passwords and made-up passwords have separate
+   * budgets per address; a correct password passes whatever the budgets
+   * say, and refusals of genuine passwords (expired here) are not counted.
+   */
+  public function testFloodControl(): void {
+    $this->config('application_passwords.settings')->set('flood.limit', 3)->set('flood.junk_limit', 5)->save();
+    $owner = $this->createOwner([], 'acme-bot');
+    $token = $this->createPassword($owner)->getPassword();
+    $id = (int) $this->manager->findByToken($token)?->id();
+    $wrong_secret = substr($token, 0, 4 + Token::SELECTOR_LENGTH) . str_repeat('Z', Token::SECRET_LENGTH);
+    $wrong_secret .= Token::checksum($wrong_secret);
+
+    // Junk up to its own budget, then 429 for junk only.
+    for ($i = 0; $i < 5; $i++) {
+      $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
+    }
+    $exception = $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot'), TooManyRequestsHttpException::class, 429, ApplicationPasswordEvents::FAILURE_FLOOD, NULL);
+    $this->assertSame(3600, $exception->getHeaders()['Retry-After']);
+    $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot')), 'Junk never locks a genuine password out.');
+    // Wrong secrets still have their own budget.
+    $this->assertRefused($this->apiRequest($wrong_secret, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $id);
+
+    // Wrong secrets up to their budget, then 429; the right one still works.
+    for ($i = 0; $i < 2; $i++) {
+      $this->assertRefused($this->apiRequest($wrong_secret, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $id);
+    }
+    $this->assertRefused($this->apiRequest($wrong_secret, 'acme-bot'), TooManyRequestsHttpException::class, 429, ApplicationPasswordEvents::FAILURE_FLOOD, NULL);
+    $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot')));
+
+    // Refusals of a genuine password are never counted: an expired password
+    // polling many times leaves another address's budget untouched, and its
+    // own address's too.
+    $expiring = $this->createPassword($owner, ['expires' => $this->container->get('datetime.time')->getCurrentTime() + 60], 'Expiring')->getPassword();
+    AdjustableTime::$offset = 120;
+    for ($i = 0; $i < 10; $i++) {
+      $this->assertRefused($this->apiRequest($expiring, 'acme-bot', TRUE, '198.51.100.40'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_EXPIRED, (int) $this->manager->findByToken($expiring)?->id());
+    }
+    $this->assertRefused($this->apiRequest($wrong_secret, 'acme-bot', TRUE, '198.51.100.40'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $id);
+  }
+
+  /**
+   * Authentication never touches the slow password hashing service.
+   *
+   * Core's password service costs about 215 ms per check at PHP 8.4's
+   * default bcrypt cost; this proves no API request pays it.
+   */
+  public function testPasswordServiceIsNeverUsed(): void {
+    $owner = $this->createOwner([], 'acme-bot');
+    $token = $this->createPassword($owner)->getPassword();
+    CountingPassword::$calls = ['hash' => 0, 'check' => 0, 'needsRehash' => 0];
+    for ($i = 0; $i < 20; $i++) {
+      $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot')));
+    }
+    $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
+    $this->assertSame(['hash' => 0, 'check' => 0, 'needsRehash' => 0], CountingPassword::$calls);
+  }
+
+  /**
+   * The route filter: where a password is allowed after routing.
+   */
+  public function testRouteFilter(): void {
+    $owner = $this->createOwner([], 'acme-bot');
+    $any = $this->createPassword($owner, [], 'Any')->getPassword();
+    $jsonapi_only = $this->createPassword($owner, ['route_groups' => ['jsonapi']], 'JSON:API only')->getPassword();
+    $provider = $this->container->get('application_passwords.authentication');
+
+    $routed = function (string $token, string $route_name, Route $route): Request {
+      $request = $this->apiRequest($token, 'acme-bot');
+      $this->authenticate($request);
+      $request->attributes->set(RouteObjectInterface::ROUTE_NAME, $route_name);
+      $request->attributes->set(RouteObjectInterface::ROUTE_OBJECT, $route);
+      return $request;
+    };
+    $api = new Route('/api', [], [], ['_auth' => ['application_passwords']]);
+    $page = new Route('/page');
+    // JSON:API lists every authentication provider on its routes.
+    $jsonapi = new Route('/jsonapi/node/article', [], [], ['_auth' => ['basic_auth', 'application_passwords', 'cookie']]);
+
+    $this->assertTrue($provider->appliesToRoutedRequest($routed($any, 'custom.api', $api), TRUE));
+    $this->assertFalse($provider->appliesToRoutedRequest($routed($any, 'custom.page', $page), TRUE));
+    $this->assertFalse($provider->appliesToRoutedRequest($routed($any, 'user.login', $api), TRUE));
+    $this->assertTrue($provider->appliesToRoutedRequest($routed($jsonapi_only, 'jsonapi.node--article.collection', $jsonapi), TRUE));
+    $this->assertFalse($provider->appliesToRoutedRequest($routed($jsonapi_only, 'custom.api', $api), TRUE));
+    $this->assertTrue($provider->appliesToRoutedRequest($routed($jsonapi_only, RoutePolicy::INTROSPECT_ROUTE, $api), TRUE));
+
+    // A refused password lets its own error through rather than core's.
+    $refused = $routed(Token::generate()->toString(), 'custom.page', $page);
+    $this->assertNotNull($this->getRefusal($refused));
+    $this->assertTrue($provider->appliesToRoutedRequest($refused, TRUE));
+
+    // Unauthenticated: whether the route accepts application passwords.
+    $anonymous = Request::create('https://example.test/api');
+    $anonymous->attributes->set(RouteObjectInterface::ROUTE_NAME, 'custom.api');
+    $anonymous->attributes->set(RouteObjectInterface::ROUTE_OBJECT, $api);
+    $this->assertTrue($provider->appliesToRoutedRequest($anonymous, FALSE));
+    $this->assertFalse($provider->appliesToRoutedRequest(Request::create('https://example.test/'), FALSE), 'No route.');
+  }
+
+  /**
+   * Asserts that authentication refused a request in a particular way.
+   *
+   * @param \Symfony\Component\HttpFoundation\Request $request
+   *   The request.
+   * @param class-string<\Throwable> $class
+   *   The expected exception class.
+   * @param int $status
+   *   The expected HTTP status.
+   * @param string $reason
+   *   The expected failure reason.
+   * @param int|null $id
+   *   The expected recognized password ID.
+   */
+  protected function assertRefused(Request $request, string $class, int $status, string $reason, ?int $id): HttpExceptionInterface {
+    $this->failures = [];
+    $this->assertNull($this->authenticate($request));
+    $this->assertNull($this->container->get(CurrentApplicationPasswordInterface::class)->get());
+    $exception = $this->getRefusal($request);
+    $this->assertInstanceOf($class, $exception);
+    $this->assertInstanceOf(HttpExceptionInterface::class, $exception);
+    $this->assertSame($status, $exception->getStatusCode());
+    $this->assertSame([[$reason, $id]], $this->failures);
+    return $exception;
+  }
+
+}
