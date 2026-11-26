@@ -16,7 +16,6 @@ use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
-use Psr\Log\AbstractLogger;
 
 /**
  * Tests creating, finding, recording and revoking application passwords.
@@ -251,31 +250,7 @@ final class ApplicationPasswordManagerTest extends ApplicationPasswordsKernelTes
    * Log messages identify passwords by ID only.
    */
   public function testLogsCarryNoPersonalData(): void {
-    $logger = new class() extends AbstractLogger {
-
-      /**
-       * Messages logged, with placeholders replaced.
-       *
-       * @var string[]
-       */
-      public array $messages = [];
-
-      /**
-       * {@inheritdoc}
-       *
-       * @param mixed $level
-       *   The level.
-       * @param string|\Stringable $message
-       *   The message.
-       * @param array<string, mixed> $context
-       *   The context.
-       */
-      public function log($level, string|\Stringable $message, array $context = []): void {
-        $replacements = array_filter($context, static fn (string $key): bool => str_starts_with($key, '@'), ARRAY_FILTER_USE_KEY);
-        $this->messages[] = strtr((string) $message, array_map('strval', $replacements));
-      }
-
-    };
+    $logger = new CollectingLogger();
     $this->container->get('logger.factory')->addLogger($logger, RfcLogLevel::DEBUG);
 
     $owner = $this->createOwner([], 'northwind-person');

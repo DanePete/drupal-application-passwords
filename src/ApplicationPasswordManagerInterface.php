@@ -34,8 +34,10 @@ interface ApplicationPasswordManagerInterface {
    * @param \Drupal\Core\Session\AccountInterface|null $creator
    *   Who is creating it. When that is not the owner, the creator needs
    *   "create application passwords for other accounts", and the password is
-   *   limited to permissions and roles both hold. NULL means the command line
-   *   or trusted code: not limited, but still recorded as "not the owner".
+   *   limited to permissions and roles both hold; authentication limits it
+   *   again to what the creator holds at each request. NULL means the command
+   *   line or trusted code: not limited, but still recorded as "not the
+   *   owner".
    *
    * @return array<string, \Drupal\Core\StringTranslation\TranslatableMarkup>
    *   Error messages keyed by 'label', 'expires', 'route_groups',

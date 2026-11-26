@@ -48,6 +48,14 @@ final class AuthenticatedApplicationPassword {
    *   When the password expires, or NULL.
    * @param string $scheme
    *   How the client sent it: 'basic' or 'bearer'.
+   * @param string[]|null $creatorRoles
+   *   For a password made for another account: its creator's roles at this
+   *   request, with "authenticated". NULL when the owner or the command line
+   *   made it.
+   * @param string[]|null $creatorPermissions
+   *   For a password made for another account: its creator's permissions at
+   *   this request. NULL when the owner or the command line made it, or when
+   *   the creator holds every permission.
    */
   public function __construct(
     public readonly int $id,
@@ -63,7 +71,14 @@ final class AuthenticatedApplicationPassword {
     public readonly int $created,
     public readonly ?int $expires,
     public readonly string $scheme,
+    public readonly ?array $creatorRoles = NULL,
+    public readonly ?array $creatorPermissions = NULL,
   ) {}
+
+  /**
+   * The memoized scope key.
+   */
+  private ?string $scopeKey = NULL;
 
   /**
    * Creates a snapshot of an application password entity.
@@ -74,8 +89,13 @@ final class AuthenticatedApplicationPassword {
    *   The owner, as loaded for this request.
    * @param string $scheme
    *   The scheme the client used: 'basic' or 'bearer'.
+   * @param string[]|null $creator_roles
+   *   The creator's current roles, for a password made for another account.
+   * @param string[]|null $creator_permissions
+   *   The creator's current permissions, for a password made for another
+   *   account whose creator does not hold every permission.
    */
-  public static function fromEntity(ApplicationPasswordInterface $application_password, AccountInterface $owner, string $scheme): self {
+  public static function fromEntity(ApplicationPasswordInterface $application_password, AccountInterface $owner, string $scheme, ?array $creator_roles = NULL, ?array $creator_permissions = NULL): self {
     return new self(
       (int) $application_password->id(),
       (string) $application_password->uuid(),
@@ -90,6 +110,8 @@ final class AuthenticatedApplicationPassword {
       $application_password->getCreatedTime(),
       $application_password->getExpiry(),
       $scheme,
+      $creator_roles,
+      $creator_permissions,
     );
   }
 
@@ -108,10 +130,17 @@ final class AuthenticatedApplicationPassword {
   }
 
   /**
-   * Whether the password is limited by permission or role.
+   * Whether the password is limited by its creator's current permissions.
+   */
+  public function hasCreatorScope(): bool {
+    return $this->creatorPermissions !== NULL;
+  }
+
+  /**
+   * Whether the password is limited by permission, role or creator.
    */
   public function isScoped(): bool {
-    return $this->hasPermissionScope() || $this->hasRoleScope();
+    return $this->hasPermissionScope() || $this->hasRoleScope() || $this->hasCreatorScope();
   }
 
   /**
@@ -124,11 +153,14 @@ final class AuthenticatedApplicationPassword {
   /**
    * Returns the roles the request acts with, as role checks see them.
    *
-   * - Limited to roles: the owner's roles that are in the scope.
+   * - Limited to roles: the owner's roles that are in the scope (and that a
+   *   creating account still holds).
    * - Limited to permissions only: just "authenticated", so every check
    *   keyed on a role (Views role access, block visibility, node grants by
    *   role, hasRole()) fails closed instead of seeing roles whose
    *   permissions were cut away.
+   * - Made for another account, with neither: the roles owner and creator
+   *   both hold now.
    * - Not limited: all of the owner's roles.
    *
    * @return string[]
@@ -141,11 +173,20 @@ final class AuthenticatedApplicationPassword {
     if ($this->hasPermissionScope()) {
       return [AccountInterface::AUTHENTICATED_ROLE];
     }
+    if ($this->creatorRoles !== NULL) {
+      return array_values(array_unique(array_merge([AccountInterface::AUTHENTICATED_ROLE], array_intersect($this->ownerRoles, $this->creatorRoles))));
+    }
     return $this->ownerRoles;
   }
 
   /**
    * Returns the roles whose permissions the password may draw on.
+   *
+   * A role scope is the roles chosen when the password was made, that the
+   * owner still holds, and, for a password made for another account, that
+   * its creator still holds. Without a role scope the creator's roles do not
+   * matter: the permission list and the creator's current permissions narrow
+   * the permissions instead, whichever roles grant them.
    *
    * @return string[]
    *   The owner's roles in the role scope (all of them without one), plus
@@ -156,6 +197,9 @@ final class AuthenticatedApplicationPassword {
       return $this->ownerRoles;
     }
     $roles = array_intersect($this->ownerRoles, $this->roles);
+    if ($this->creatorRoles !== NULL) {
+      $roles = array_intersect($roles, $this->creatorRoles);
+    }
     return array_values(array_unique(array_merge([AccountInterface::AUTHENTICATED_ROLE], $roles)));
   }
 
@@ -164,15 +208,23 @@ final class AuthenticatedApplicationPassword {
    *
    * Two requests with the same key have the same effective permissions and
    * roles, so they may share cache entries: it covers the permission list,
-   * the role scope and the owner's current roles.
+   * the role scope, the owner's current roles and, for a password made for
+   * another account, its creator's current roles and permissions.
    */
   public function getScopeKey(): string {
-    $parts = [];
-    foreach ([$this->permissions, $this->roles, $this->ownerRoles] as $list) {
-      sort($list);
-      $parts[] = implode(',', $list);
+    if ($this->scopeKey === NULL) {
+      $parts = [];
+      foreach ([$this->permissions, $this->roles, $this->ownerRoles, $this->creatorRoles, $this->creatorPermissions] as $list) {
+        if ($list === NULL) {
+          $parts[] = '*';
+          continue;
+        }
+        sort($list);
+        $parts[] = implode(',', $list);
+      }
+      $this->scopeKey = substr(hash('sha256', implode('|', $parts)), 0, 32);
     }
-    return substr(hash('sha256', implode('|', $parts)), 0, 32);
+    return $this->scopeKey;
   }
 
   /**

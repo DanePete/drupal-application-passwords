@@ -156,8 +156,7 @@ class ApplicationPassword extends ContentEntityBase implements ApplicationPasswo
    * {@inheritdoc}
    */
   public function getOwnerAccount(): ?UserInterface {
-    $owner = $this->get('uid')->entity;
-    return $owner instanceof UserInterface ? $owner : NULL;
+    return $this->loadAccount($this->get('uid')->target_id);
   }
 
   /**
@@ -220,8 +219,23 @@ class ApplicationPassword extends ContentEntityBase implements ApplicationPasswo
    * {@inheritdoc}
    */
   public function getCreator(): ?UserInterface {
-    $creator = $this->get('created_by')->entity;
-    return $creator instanceof UserInterface ? $creator : NULL;
+    return $this->loadAccount($this->get('created_by')->target_id);
+  }
+
+  /**
+   * Loads an account through its storage.
+   *
+   * Not through the reference field's "entity" property: that keeps the
+   * object it first loaded for as long as this entity is cached, so roles
+   * changed and saved since would go unseen. The storage's own cache is reset
+   * whenever the account is saved.
+   */
+  protected function loadAccount(mixed $id): ?UserInterface {
+    if (!$id) {
+      return NULL;
+    }
+    $account = $this->entityTypeManager()->getStorage('user')->load($id);
+    return $account instanceof UserInterface ? $account : NULL;
   }
 
   /**

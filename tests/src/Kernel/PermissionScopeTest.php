@@ -5,10 +5,16 @@ declare(strict_types=1);
 namespace Drupal\Tests\application_passwords\Kernel;
 
 use Drupal\application_passwords\Access\ApplicationPasswordAccessPolicy;
+use Drupal\application_passwords\Authentication\Provider\ApplicationPasswordAuth;
 use Drupal\application_passwords\Cache\Context\ApplicationPasswordCacheContext;
+use Drupal\application_passwords\Cache\Context\ScopedCacheContextBase;
+use Drupal\application_passwords\Cache\Context\ScopedIsSuperUserCacheContext;
 use Drupal\application_passwords\Cache\Context\ScopedUserCacheContext;
+use Drupal\application_passwords\Cache\Context\ScopedUserRolesCacheContext;
 use Drupal\application_passwords\PageCache\DisallowApplicationPasswordRequests;
+use Drupal\application_passwords_test\AcmeGrantAccessPolicy;
 use Drupal\application_passwords_test\AcmeScopeAccessPolicy;
+use Drupal\Core\Cache\CacheableMetadata;
 use Drupal\Core\PageCache\RequestPolicyInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\AnonymousUserSession;
@@ -31,7 +37,10 @@ use Symfony\Component\HttpFoundation\Request;
  */
 #[CoversClass(ApplicationPasswordAccessPolicy::class)]
 #[CoversClass(ApplicationPasswordCacheContext::class)]
+#[CoversClass(ScopedCacheContextBase::class)]
 #[CoversClass(ScopedUserCacheContext::class)]
+#[CoversClass(ScopedUserRolesCacheContext::class)]
+#[CoversClass(ScopedIsSuperUserCacheContext::class)]
 #[CoversClass(DisallowApplicationPasswordRequests::class)]
 #[Group('application_passwords')]
 #[RunTestsInSeparateProcesses]
@@ -196,6 +205,97 @@ final class PermissionScopeTest extends ApplicationPasswordsKernelTestBase {
   }
 
   /**
+   * Permissions other modules' policies grant never widen a scope.
+   *
+   * The test module's policy comes after this module's in module order and
+   * adds one permission while calculating and another while altering. This
+   * module's policy is tagged to run last, so neither reaches a password
+   * whose list leaves them out, while the owner keeps both and a list may
+   * still name them.
+   */
+  public function testLaterPoliciesCannotWiden(): void {
+    $granted = $this->createOwner([], 'acme-granted');
+    $granted->addRole('editor');
+    $granted->save();
+    $this->assertTrue($granted->hasPermission(AcmeGrantAccessPolicy::CALCULATED));
+    $this->assertTrue($granted->hasPermission(AcmeGrantAccessPolicy::ALTERED));
+    $reports = $this->createPassword($granted, ['permissions' => ['access site reports']], 'Reports')->getPassword();
+    $listed = $this->createPassword($granted, ['permissions' => ['access content', AcmeGrantAccessPolicy::ALTERED]], 'Listed')->getPassword();
+
+    $account = $this->authenticate($this->apiRequest($reports, 'acme-granted'));
+    $this->assertNotNull($account);
+    $this->assertTrue($account->hasPermission('access site reports'));
+    $this->assertFalse($account->hasPermission(AcmeGrantAccessPolicy::CALCULATED), 'Added while calculating, then cut by the list.');
+    $this->assertFalse($account->hasPermission(AcmeGrantAccessPolicy::ALTERED), 'Added while altering, before this module altered.');
+
+    $account = $this->authenticate($this->apiRequest($listed, 'acme-granted'));
+    $this->assertNotNull($account);
+    $this->assertTrue($account->hasPermission(AcmeGrantAccessPolicy::ALTERED), 'A list may name what another policy grants.');
+    $this->assertFalse($account->hasPermission(AcmeGrantAccessPolicy::CALCULATED));
+    $this->assertFalse($account->hasPermission('access site reports'));
+  }
+
+  /**
+   * A password made for another account follows what its creator holds now.
+   */
+  public function testCreatorScopeFollowsCreator(): void {
+    $support = Role::create(['id' => 'support', 'label' => 'Support'])
+      ->grantPermission(ApplicationPasswordAuth::CREATE_FOR_OTHERS_PERMISSION)
+      ->grantPermission('access content')
+      ->grantPermission('access site reports');
+    $support->save();
+    $creator = $this->createOwner([], 'acme-support');
+    $creator->addRole('support');
+    $creator->addRole('editor');
+    $creator->save();
+    $both = ['access content', 'access site reports'];
+    $options = ['permissions' => $both, 'notify' => FALSE];
+    $listed = $this->manager->create($this->owner, 'Listed', $options, $creator)->getPassword();
+    $editor = $this->manager->create($this->owner, 'Editor', $options + ['roles' => ['editor']], $creator)->getPassword();
+    $own = $this->createPassword($this->owner, ['permissions' => $both], 'Own')->getPassword();
+
+    $account = $this->authenticate($this->apiRequest($listed, 'acme-editor'));
+    $this->assertNotNull($account);
+    $this->assertTrue($account->hasPermission('access site reports'));
+    $account = $this->authenticate($this->apiRequest($editor, 'acme-editor'));
+    $this->assertNotNull($account);
+    $this->assertContains('editor', $account->getRoles());
+
+    // The creator loses a role: a role scope loses it too. Permissions the
+    // creator still holds through another role are unaffected.
+    $creator->removeRole('editor');
+    $creator->save();
+    $account = $this->authenticate($this->apiRequest($editor, 'acme-editor'));
+    $this->assertNotNull($account);
+    $this->assertSame([AccountInterface::AUTHENTICATED_ROLE], $account->getRoles());
+    $this->assertFalse($account->hasPermission('access site reports'), 'Its only role in scope is gone.');
+    $account = $this->authenticate($this->apiRequest($listed, 'acme-editor'));
+    $this->assertNotNull($account);
+    $this->assertTrue($account->hasPermission('access site reports'), 'Still held through the support role.');
+
+    // The creator loses a permission: so does the password, on the next
+    // request, though the owner still holds it.
+    $support->revokePermission('access site reports')->save();
+    $account = $this->authenticate($this->apiRequest($listed, 'acme-editor'));
+    $this->assertNotNull($account);
+    $this->assertTrue($account->hasPermission('access content'));
+    $this->assertFalse($account->hasPermission('access site reports'));
+    $account = $this->authenticate($this->apiRequest($own, 'acme-editor'));
+    $this->assertNotNull($account);
+    $this->assertTrue($account->hasPermission('access site reports'), "The owner's own password is not limited by anyone else.");
+
+    // The creator may no longer create passwords for others: theirs stop
+    // working until the permission is back.
+    $support->revokePermission(ApplicationPasswordAuth::CREATE_FOR_OTHERS_PERMISSION)->save();
+    $request = $this->apiRequest($listed, 'acme-editor');
+    $this->assertNull($this->authenticate($request));
+    $this->assertStringContainsString('can no longer grant it', (string) $this->getRefusal($request)?->getMessage());
+    $this->assertNotNull($this->authenticate($this->apiRequest($own, 'acme-editor')));
+    $support->grantPermission(ApplicationPasswordAuth::CREATE_FOR_OTHERS_PERMISSION)->save();
+    $this->assertNotNull($this->authenticate($this->apiRequest($listed, 'acme-editor')));
+  }
+
+  /**
    * The scope can never add a permission the owner lacks.
    */
   public function testScopeCannotExceedOwner(): void {
@@ -265,6 +365,47 @@ final class PermissionScopeTest extends ApplicationPasswordsKernelTestBase {
 
     $this->container->get('current_user')->setAccount(new AnonymousUserSession());
     $this->assertSame('0', $this->container->get('cache_context.user.application_password')->getContext());
+  }
+
+  /**
+   * Caches keyed only by roles never cross between a scope and other users.
+   *
+   * A password limited to permissions acts with only "authenticated" but
+   * keeps its listed permissions, so "same roles" no longer means "same
+   * permissions". Without the decorated "user.roles" context, an entry built
+   * under the password would be served to every authenticated-only user.
+   */
+  public function testRoleKeyedCachesStayApart(): void {
+    $cache = $this->container->get('variation_cache_factory')->get('default');
+    $by_roles = (new CacheableMetadata())->addCacheContexts(['user.roles']);
+    $ordinary = $this->createUser([], 'northwind-reader');
+    $this->assertSame([AccountInterface::AUTHENTICATED_ROLE], $ordinary->getRoles());
+    $token = $this->createPassword($this->owner, ['permissions' => ['access site reports']])->getPassword();
+
+    $account = $this->authenticate($this->apiRequest($token, 'acme-editor'));
+    $this->assertNotNull($account);
+    $this->assertSame([AccountInterface::AUTHENTICATED_ROLE], $account->getRoles());
+    $cache->set(['acme_report'], 'built with access site reports', $by_roles, $by_roles);
+
+    // An ordinary authenticated-only user, in the next request: a miss.
+    $this->makeMainRequest(Request::create('https://example.test/'));
+    $this->container->get('current_user')->setAccount($ordinary);
+    $this->assertFalse($cache->get(['acme_report'], $by_roles));
+    $cache->set(['acme_report'], 'built without', $by_roles, $by_roles);
+
+    // And the password still gets its own entry, not theirs.
+    $this->authenticate($this->apiRequest($token, 'acme-editor'));
+    $hit = $cache->get(['acme_report'], $by_roles);
+    $this->assertIsObject($hit);
+    $this->assertSame('built with access site reports', $hit->data);
+
+    // A single-role check is kept apart the same way, as is "is super user".
+    $this->assertStringEndsWith(':' . ApplicationPasswordCacheContext::scopeFor($this->container->get('application_passwords.current'), $this->owner), $this->container->get('cache_context.user.roles')->getContext('authenticated'));
+    $this->assertStringContainsString(':scope-', $this->container->get('cache_context.user.is_super_user')->getContext());
+    $this->makeMainRequest(Request::create('https://example.test/'));
+    $this->container->get('current_user')->setAccount($ordinary);
+    $this->assertSame('true', $this->container->get('cache_context.user.roles')->getContext('authenticated'));
+    $this->assertSame('0', $this->container->get('cache_context.user.is_super_user')->getContext());
   }
 
   /**

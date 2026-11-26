@@ -12,6 +12,7 @@ use Drupal\application_passwords\Event\ApplicationPasswordAuthenticationFailedEv
 use Drupal\application_passwords\Event\ApplicationPasswordEvents;
 use Drupal\application_passwords\RoutePolicy;
 use Drupal\application_passwords\Token\Token;
+use Drupal\Core\Logger\RfcLogLevel;
 use Drupal\Core\Routing\RouteObjectInterface;
 use Drupal\user\Entity\Role;
 use Drupal\user\RoleInterface;
@@ -128,15 +129,23 @@ final class AuthenticationTest extends ApplicationPasswordsKernelTestBase {
     $this->assertSame('Basic realm="Acme Widgets", charset="UTF-8"', $exception->getHeaders()['WWW-Authenticate']);
     $this->assertRefused($this->apiRequest($token, ''), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_USERNAME, $id);
 
-    // Plain HTTP is refused, and does not count towards the flood limit. A
-    // genuine password sent that way is reported by ID, as it was exposed. A
+    // Plain HTTP is refused. A genuine password sent that way is reported by
+    // ID, at most once a day, and not counted towards the flood limit. A
     // client claiming HTTPS through X-Forwarded-Proto is not believed unless
     // the site trusts it as a reverse proxy.
+    $logger = new CollectingLogger();
+    $this->container->get('logger.factory')->addLogger($logger, RfcLogLevel::DEBUG);
     $this->assertRefused($this->apiRequest($token, 'acme-bot', FALSE), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_INSECURE, $id);
     $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot', FALSE), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_INSECURE, NULL);
     $forged_proto = $this->apiRequest($token, 'acme-bot', FALSE);
     $forged_proto->headers->set('X-Forwarded-Proto', 'https');
     $this->assertRefused($forged_proto, AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_INSECURE, $id);
+    $this->assertRefused($this->apiRequest($token, 'acme-bot', FALSE), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_INSECURE, $id);
+    $warnings = $logger->matching('over plain HTTP');
+    $this->assertCount(1, $warnings, 'Three plain-HTTP uses, one warning.');
+    $this->assertStringContainsString("Application password $id was refused", $warnings[0]);
+    $this->assertStringContainsString('reverse proxy settings', $warnings[0]);
+    $this->assertStringContainsString('may have crossed the network unencrypted', $warnings[0]);
     $this->config('application_passwords.settings')->set('allow_insecure', TRUE)->save();
     $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot', FALSE)));
     $this->config('application_passwords.settings')->set('allow_insecure', FALSE)->save();
@@ -222,40 +231,42 @@ final class AuthenticationTest extends ApplicationPasswordsKernelTestBase {
   }
 
   /**
-   * Flood control never locks a genuine password out.
+   * Flood control never locks a genuine password out, and is no oracle.
    *
-   * Wrong secrets for real passwords and made-up passwords have separate
-   * budgets per address; a correct password passes whatever the budgets
-   * say, and refusals of genuine passwords (expired here) are not counted.
+   * Wrong secrets for real passwords and made-up passwords share one budget
+   * per address and get the same answers, so the responses never tell a
+   * client whether an identifier it has seen still exists. A correct
+   * password passes whatever the budget says, and refusals of genuine
+   * passwords (expired here) are not counted.
    */
   public function testFloodControl(): void {
-    $this->config('application_passwords.settings')->set('flood.limit', 3)->set('flood.junk_limit', 5)->save();
+    $this->config('application_passwords.settings')->set('flood.limit', 4)->save();
     $owner = $this->createOwner([], 'acme-bot');
     $token = $this->createPassword($owner)->getPassword();
     $id = (int) $this->manager->findByToken($token)?->id();
     $wrong_secret = substr($token, 0, 4 + Token::SELECTOR_LENGTH) . str_repeat('Z', Token::SECRET_LENGTH);
     $wrong_secret .= Token::checksum($wrong_secret);
 
-    // Junk up to its own budget, then 429 for junk only.
-    for ($i = 0; $i < 5; $i++) {
-      $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
-    }
-    $exception = $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot'), TooManyRequestsHttpException::class, 429, ApplicationPasswordEvents::FAILURE_FLOOD, NULL);
-    $this->assertSame(3600, $exception->getHeaders()['Retry-After']);
-    $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot')), 'Junk never locks a genuine password out.');
-    // Wrong secrets still have their own budget.
-    $this->assertRefused($this->apiRequest($wrong_secret, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $id);
+    // Before the limit: the same 401 for a made-up password and a wrong
+    // secret, only the event and the log tell them apart.
+    $invalid = $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
+    $wrong = $this->assertRefused($this->apiRequest($wrong_secret, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $id);
+    $this->assertSame($invalid->getMessage(), $wrong->getMessage());
+    $this->assertSame($invalid->getHeaders(), $wrong->getHeaders());
+    // Made-up passwords over plain HTTP count as well.
+    $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot', FALSE), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_INSECURE, NULL);
+    $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
 
-    // Wrong secrets up to their budget, then 429; the right one still works.
-    for ($i = 0; $i < 2; $i++) {
-      $this->assertRefused($this->apiRequest($wrong_secret, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $id);
-    }
-    $this->assertRefused($this->apiRequest($wrong_secret, 'acme-bot'), TooManyRequestsHttpException::class, 429, ApplicationPasswordEvents::FAILURE_FLOOD, NULL);
-    $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot')));
+    // The budget of four is spent by both kinds together; past it, both get
+    // the same 429.
+    $invalid = $this->assertRefused($this->apiRequest(Token::generate()->toString(), 'acme-bot'), TooManyRequestsHttpException::class, 429, ApplicationPasswordEvents::FAILURE_FLOOD, NULL);
+    $wrong = $this->assertRefused($this->apiRequest($wrong_secret, 'acme-bot'), TooManyRequestsHttpException::class, 429, ApplicationPasswordEvents::FAILURE_FLOOD, NULL);
+    $this->assertSame($invalid->getMessage(), $wrong->getMessage());
+    $this->assertSame(3600, $wrong->getHeaders()['Retry-After']);
+    $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-bot')), 'A genuine password is never locked out.');
 
     // Refusals of a genuine password are never counted: an expired password
-    // polling many times leaves another address's budget untouched, and its
-    // own address's too.
+    // polling many times leaves its address's budget untouched.
     $expiring = $this->createPassword($owner, ['expires' => $this->container->get('datetime.time')->getCurrentTime() + 60], 'Expiring')->getPassword();
     AdjustableTime::$offset = 120;
     for ($i = 0; $i < 10; $i++) {

@@ -52,7 +52,9 @@ final class OverviewFilterForm extends FormBase {
       // Never echo text that may hold a secret, even from a hand-made URL.
       '#default_value' => Token::mayContainSecret($current) && !preg_match('/^' . Token::PREFIX . '[0-9A-Za-z]{12}$/', $current) ? '' : $current,
       '#size' => 40,
-      '#maxlength' => 128,
+      // Room for a pasted log line or header block: the form only POSTs, and
+      // a longer paste would be cut off with the password in it.
+      '#maxlength' => 4096,
       '#attributes' => ['autocomplete' => 'off'],
     ];
     $form['actions'] = ['#type' => 'actions'];

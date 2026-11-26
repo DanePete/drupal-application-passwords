@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\application_passwords\Benchmark;
 
+use Drupal\application_passwords\Authentication\Provider\ApplicationPasswordAuth;
 use Drupal\application_passwords\Token\Token;
 use Drupal\Core\Password\PhpPassword;
 use Drupal\Tests\application_passwords\Kernel\ApplicationPasswordsKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
@@ -26,6 +28,7 @@ use Symfony\Component\HttpFoundation\Request;
  * does not flag the run as risky.
  */
 #[Group('application_passwords_benchmark')]
+#[RunTestsInSeparateProcesses]
 final class AuthenticationBenchmark extends ApplicationPasswordsKernelTestBase {
 
   /**
@@ -71,6 +74,31 @@ final class AuthenticationBenchmark extends ApplicationPasswordsKernelTestBase {
     $results['hasPermission(), unlimited password'] = $this->time(static fn () => $owner->hasPermission('access site reports'), 5000);
     $this->authenticate($this->apiRequest($limited, 'acme-bench'));
     $results['hasPermission(), permission-limited password'] = $this->time(static fn () => $owner->hasPermission('access site reports'), 5000);
+
+    // A password made for the owner by another account: the creator's
+    // current permissions are calculated on every authentication. Within one
+    // request they come from the static cache; a new request reads them from
+    // the persistent cache, which clearing the static one simulates.
+    // Created outside the limited request above, which would limit the owner.
+    $this->makeMainRequest(Request::create('https://example.test/'));
+    $creator = $this->createOwner([
+      'access content',
+      'access site reports',
+      ApplicationPasswordAuth::CREATE_FOR_OTHERS_PERMISSION,
+    ], 'acme-bench-support');
+    $options = ['permissions' => ['access site reports'], 'notify' => FALSE];
+    $for_other = $this->manager->create($owner, 'Made by support', $options, $creator)->getPassword();
+    $static = $this->container->get('cache.access_policy_memory');
+    $results['authenticate(), own password, static caches cleared'] = $this->time(function () use ($static, $token): void {
+      $static->deleteAll();
+      $this->authenticate($this->apiRequest($token, 'acme-bench'));
+    });
+    $results['authenticate(), made by another account, same'] = $this->time(function () use ($static, $for_other): void {
+      $static->deleteAll();
+      $this->authenticate($this->apiRequest($for_other, 'acme-bench'));
+    });
+    $this->authenticate($this->apiRequest($for_other, 'acme-bench'));
+    $results['hasPermission(), made by another account'] = $this->time(static fn () => $owner->hasPermission('access site reports'), 5000);
 
     // What basic_auth pays per request at PHP's default bcrypt cost.
     $bcrypt = new PhpPassword();

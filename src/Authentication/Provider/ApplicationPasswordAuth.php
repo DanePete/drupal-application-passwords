@@ -21,6 +21,7 @@ use Drupal\Core\Authentication\AuthenticationProviderInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Routing\RouteObjectInterface;
+use Drupal\Core\Session\AccessPolicyProcessorInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\UserSession;
 use Drupal\user\UserInterface;
@@ -67,14 +68,29 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
   public const PROVIDER_ID = 'application_passwords';
 
   /**
-   * Flood event for a real selector with a wrong secret, per client IP.
+   * Flood event for a password that is not genuine, per client IP.
+   *
+   * A wrong secret for a real selector and a selector that does not exist
+   * count alike, against one limit, and get the same response: separate
+   * budgets would let a client tell from a 429 against a 401 whether an
+   * identifier it has seen still exists.
    */
   public const FLOOD_EVENT = 'application_passwords.failed_ip';
 
   /**
-   * Flood event for selectors that do not exist, per client IP.
+   * Flood event that throttles the plain-HTTP warning, per password.
    */
-  public const JUNK_FLOOD_EVENT = 'application_passwords.unknown_ip';
+  public const INSECURE_WARNING_EVENT = 'application_passwords.insecure_warning';
+
+  /**
+   * How often the plain-HTTP warning is logged for one password, in seconds.
+   */
+  public const INSECURE_WARNING_INTERVAL = 86400;
+
+  /**
+   * The permission a creator needs, now, for passwords made for others.
+   */
+  public const CREATE_FOR_OTHERS_PERMISSION = 'create application passwords for other accounts';
 
   /**
    * The request attribute holding a refusal to throw after routing.
@@ -102,6 +118,7 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
     protected TimeInterface $time,
     #[Autowire(service: 'logger.channel.application_passwords')]
     protected LoggerInterface $logger,
+    protected AccessPolicyProcessorInterface $accessPolicyProcessor,
   ) {
     $this->parsed = new \WeakMap();
   }
@@ -141,29 +158,29 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
     $application_password = $this->manager->findBySelector($credentials->token->selector);
     $genuine = $application_password !== NULL && $credentials->token->matches($application_password->getSecretHash());
 
+    // Anything that is not a genuine password counts against one per-IP
+    // budget, whether its selector exists or not and over HTTP or HTTPS. A
+    // genuine password never reaches this gate, so it is never locked out by
+    // other clients' failures from the same address.
+    if (!$genuine) {
+      $window = (int) $config->get('flood.window');
+      $identifier = $this->floodIdentifier($request);
+      if (!$this->flood->isAllowed(self::FLOOD_EVENT, (int) $config->get('flood.limit'), $window, $identifier)) {
+        return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_FLOOD, NULL);
+      }
+      $this->flood->register(self::FLOOD_EVENT, $window, $identifier);
+    }
+
     if (!$request->isSecure() && !$config->get('allow_insecure')) {
       if ($genuine) {
-        $this->logger->warning('Application password @id was sent over plain HTTP and refused. It crossed the network unencrypted; it should be revoked and replaced.', [
-          '@id' => $application_password->id(),
-        ]);
+        $this->warnInsecure($application_password);
       }
       return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_INSECURE, $genuine ? $application_password : NULL);
     }
 
     if (!$genuine) {
-      // Wrong secrets for real selectors have a tight budget; made-up
-      // selectors a much larger one, since guessing either is hopeless and
-      // the limit only keeps a client from hammering the database.
-      $known = $application_password !== NULL;
-      $event = $known ? self::FLOOD_EVENT : self::JUNK_FLOOD_EVENT;
-      $limit = (int) $config->get($known ? 'flood.limit' : 'flood.junk_limit');
-      $window = (int) $config->get('flood.window');
-      $identifier = $this->floodIdentifier($request);
-      if (!$this->flood->isAllowed($event, $limit, $window, $identifier)) {
-        return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_FLOOD, NULL);
-      }
-      $this->flood->register($event, $window, $identifier);
-      return $known
+      // Both get the same response; only the log and event tell them apart.
+      return $application_password !== NULL
         ? $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $application_password)
         : $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
     }
@@ -184,6 +201,10 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
     if ($allowed_ips && !IpRange::matches($request->getClientIp(), $allowed_ips)) {
       return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_IP, $application_password);
     }
+    $creator_cap = $this->creatorCap($application_password);
+    if ($creator_cap === FALSE) {
+      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_CREATOR, $application_password);
+    }
 
     $event = new ApplicationPasswordAuthenticatedEvent($application_password, $request);
     $this->eventDispatcher->dispatch($event, ApplicationPasswordEvents::AUTHENTICATED);
@@ -195,9 +216,72 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
       return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_DENIED, $application_password);
     }
 
-    $current = AuthenticatedApplicationPassword::fromEntity($application_password, $owner, $credentials->scheme);
+    $current = AuthenticatedApplicationPassword::fromEntity(
+      $application_password,
+      $owner,
+      $credentials->scheme,
+      $creator_cap === NULL ? NULL : $creator_cap['roles'],
+      $creator_cap === NULL ? NULL : $creator_cap['permissions'],
+    );
     $request->attributes->set(CurrentApplicationPasswordInterface::REQUEST_ATTRIBUTE, $current);
     return $this->buildSession($owner, $current);
+  }
+
+  /**
+   * Returns what the creator of a password made for another account holds now.
+   *
+   * Such a password may never do more than its creator could at the time of
+   * the request: losing a permission or a role takes it away from the
+   * password on the next request, and losing "create application passwords
+   * for other accounts" switches the password off until it is regained. The
+   * creator's permissions are calculated like any permission check, so they
+   * include every access policy and are cached by the creator's roles.
+   *
+   * @return array{roles: string[], permissions: string[]|null}|false|null
+   *   NULL when the password was made by its owner or on the command line;
+   *   FALSE when its creator is gone, blocked or may no longer create
+   *   passwords for others; otherwise the creator's roles (with
+   *   "authenticated") and permissions (NULL for all, as for an admin role).
+   */
+  protected function creatorCap(ApplicationPasswordInterface $application_password): array|false|null {
+    $creator_id = $application_password->getCreatorId();
+    if ($creator_id === NULL || $creator_id === (int) $application_password->getOwnerId()) {
+      return NULL;
+    }
+    $creator = $application_password->getCreator();
+    if ($creator === NULL || $creator->isBlocked()) {
+      return FALSE;
+    }
+    $item = $this->accessPolicyProcessor->processAccessPolicies($creator)->getItem();
+    $is_admin = $item !== FALSE && $item->isAdmin();
+    $permissions = $item !== FALSE ? $item->getPermissions() : [];
+    if (!$is_admin && !in_array(self::CREATE_FOR_OTHERS_PERMISSION, $permissions, TRUE)) {
+      return FALSE;
+    }
+    return [
+      'roles' => array_values(array_unique(array_merge([AccountInterface::AUTHENTICATED_ROLE], $creator->getRoles(TRUE)))),
+      'permissions' => $is_admin ? NULL : array_values($permissions),
+    ];
+  }
+
+  /**
+   * Logs that a genuine password arrived over plain HTTP, once a day at most.
+   *
+   * Plain HTTP as Drupal sees it: behind a proxy or CDN that terminates HTTPS
+   * without Drupal's reverse proxy settings, the password may well have been
+   * encrypted on the network, so the message says what to check rather than
+   * asserting a leak. The throttle keeps a misconfigured client from filling
+   * the log.
+   */
+  protected function warnInsecure(ApplicationPasswordInterface $application_password): void {
+    $identifier = 'pw-' . $application_password->id();
+    if (!$this->flood->isAllowed(self::INSECURE_WARNING_EVENT, 1, self::INSECURE_WARNING_INTERVAL, $identifier)) {
+      return;
+    }
+    $this->flood->register(self::INSECURE_WARNING_EVENT, self::INSECURE_WARNING_INTERVAL, $identifier);
+    $this->logger->warning('Application password @id was refused because the request reached Drupal over plain HTTP. If a proxy or CDN handles HTTPS in front of this site, configure the reverse proxy settings in settings.php; the status report shows the address and scheme Drupal sees. Otherwise the password may have crossed the network unencrypted, and should be revoked and replaced. Logged at most once a day for each password.', [
+      '@id' => $application_password->id(),
+    ]);
   }
 
   /**
@@ -321,6 +405,7 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
       ApplicationPasswordEvents::FAILURE_FLOOD => new TooManyRequestsHttpException($window, 'Too many failed application password attempts from this address. Try again later.'),
       ApplicationPasswordEvents::FAILURE_EXPIRED => new UnauthorizedHttpException($this->challenge($credentials, 'The application password has expired'), 'This application password has expired.'),
       ApplicationPasswordEvents::FAILURE_ACCOUNT => new AccessDeniedHttpException('The account that owns this application password cannot use it.'),
+      ApplicationPasswordEvents::FAILURE_CREATOR => new AccessDeniedHttpException('The account that created this application password can no longer grant it.'),
       ApplicationPasswordEvents::FAILURE_IP => new AccessDeniedHttpException('This application password cannot be used from this address.'),
       ApplicationPasswordEvents::FAILURE_DENIED => new AccessDeniedHttpException('This application password was refused for this request.'),
       default => new UnauthorizedHttpException($this->challenge($credentials, 'The application password is invalid or revoked'), 'Invalid application password.'),

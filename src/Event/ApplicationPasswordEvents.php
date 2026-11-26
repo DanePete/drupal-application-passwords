@@ -21,6 +21,13 @@ final class ApplicationPasswordEvents {
    *
    * Dispatched on every authenticated request, so subscribers must be cheap.
    *
+   * The password's scope is not in effect yet: the current application
+   * password is set only once every check, this event included, has passed.
+   * Subscribers must not check the owner's permissions or build anything that
+   * caches them for the request: core keeps the permissions hash per account
+   * for the rest of the request, so a hash computed here would be the owner's
+   * full one. Decide from the event's password and request instead.
+   *
    * @see \Drupal\application_passwords\Event\ApplicationPasswordAuthenticatedEvent
    */
   public const AUTHENTICATED = 'application_passwords.authenticated';
@@ -115,6 +122,14 @@ final class ApplicationPasswordEvents {
    * Failure: the owner is blocked, missing or lacks the permission to use it.
    */
   public const FAILURE_ACCOUNT = 'account';
+
+  /**
+   * Failure: the creator of a password made for others cannot grant it.
+   *
+   * The creator is gone or blocked, or no longer holds "create application
+   * passwords for other accounts".
+   */
+  public const FAILURE_CREATOR = 'creator';
 
   /**
    * Failure: the client's IP address is outside the password's allowed ranges.

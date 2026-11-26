@@ -225,24 +225,17 @@ final class SettingsForm extends ConfigFormBase {
     ];
     $form['security']['flood_limit'] = [
       '#type' => 'number',
-      '#title' => $this->t('Wrong secrets allowed from one IP address'),
-      '#description' => $this->t('For a real application password sent with the wrong secret. A correct password is never turned away, whatever else comes from the same address.'),
+      '#title' => $this->t('Failed attempts allowed from one IP address'),
+      '#description' => $this->t('Counts application passwords that are wrong, revoked or made up. A correct password is never turned away, whatever else comes from the same address.'),
       '#min' => 1,
       '#config_target' => "$config_name:flood.limit",
-    ];
-    $form['security']['flood_junk_limit'] = [
-      '#type' => 'number',
-      '#title' => $this->t('Unknown passwords allowed from one IP address'),
-      '#description' => $this->t('For passwords that do not exist, such as revoked or made-up ones.'),
-      '#min' => 1,
-      '#config_target' => "$config_name:flood.junk_limit",
     ];
     $form['security']['flood_window'] = [
       '#type' => 'number',
       '#title' => $this->t('Within'),
       '#field_suffix' => $this->t('minutes'),
       '#min' => 1,
-      '#description' => $this->t('After a limit is reached, failing requests from the address get "429 Too Many Requests" until the window passes.'),
+      '#description' => $this->t('After the limit is reached, failing requests from the address get "429 Too Many Requests" until the window passes.'),
       '#config_target' => new ConfigTarget($config_name, 'flood.window',
         fromConfig: static fn (int $seconds): int => intdiv($seconds, 60),
         toConfig: static fn (int|string $value): int => (int) $value * 60),

@@ -41,8 +41,9 @@ final class InstallTest extends ApplicationPasswordsKernelTestBase {
     $typed_config = $this->container->get('config.typed');
     $data = $this->config('application_passwords.settings')->getRawData();
     $cases = [
-      'flood limit of zero' => ['flood', ['limit' => 0, 'junk_limit' => 100, 'window' => 3600]],
-      'tiny flood window' => ['flood', ['limit' => 5, 'junk_limit' => 100, 'window' => 10]],
+      'flood limit of zero' => ['flood', ['limit' => 0, 'window' => 3600]],
+      'tiny flood window' => ['flood', ['limit' => 5, 'window' => 10]],
+      'flood setting from an older build' => ['flood', ['limit' => 5, 'junk_limit' => 100, 'window' => 3600]],
       'too many per user' => ['max_per_user', 5000],
       'negative lifetime' => ['max_lifetime', -1],
       'interval over a day' => ['last_used_interval', 90000],
@@ -51,7 +52,6 @@ final class InstallTest extends ApplicationPasswordsKernelTestBase {
       'bad route pattern' => ['route_groups', ['odd' => $this->group('Odd', ['a b'])]],
       'group without label' => ['route_groups', ['nolabel' => $this->group('', ['x.*'])]],
       'unknown accept mode' => ['route_groups', ['odd' => $this->group('Odd', ['x.*'], 'sometimes')]],
-      'junk limit of zero' => ['flood', ['limit' => 5, 'junk_limit' => 0, 'window' => 3600]],
     ];
     foreach ($cases as $case => [$key, $value]) {
       $invalid = [$key => $value] + $data;
@@ -82,17 +82,20 @@ final class InstallTest extends ApplicationPasswordsKernelTestBase {
    */
   public function testUninstall(): void {
     $owner = $this->createOwner([], 'acme-dev');
-    $token = $this->createPassword($owner)->getPassword();
-    // One unknown password and one wrong secret from this address.
+    $created = $this->createPassword($owner);
+    $token = $created->getPassword();
+    $warning = 'pw-' . $created->applicationPassword->id();
+    // One unknown password and one wrong secret from this address, and the
+    // real one over plain HTTP, which is logged once and then throttled.
     $this->authenticate($this->apiRequest(Token::generate()->toString(), 'acme-dev'));
     $wrong = substr($token, 0, 16) . str_repeat('W', 32);
     $this->authenticate($this->apiRequest($wrong . Token::checksum($wrong), 'acme-dev'));
+    $this->authenticate($this->apiRequest($token, 'acme-dev', FALSE));
     // Kernel tests use the memory flood backend; keep the instance the
     // uninstall hook clears, as the container is rebuilt afterwards.
     $flood = $this->container->get('flood');
-    foreach ([ApplicationPasswordAuth::FLOOD_EVENT, ApplicationPasswordAuth::JUNK_FLOOD_EVENT] as $event) {
-      $this->assertFalse($flood->isAllowed($event, 1, 3600, 'ip-203.0.113.10'), $event);
-    }
+    $this->assertFalse($flood->isAllowed(ApplicationPasswordAuth::FLOOD_EVENT, 2, 3600, 'ip-203.0.113.10'));
+    $this->assertFalse($flood->isAllowed(ApplicationPasswordAuth::INSECURE_WARNING_EVENT, 1, ApplicationPasswordAuth::INSECURE_WARNING_INTERVAL, $warning));
 
     // Core refuses to uninstall while content exists, as for any entity type.
     $storage = $this->container->get('entity_type.manager')->getStorage('application_password');
@@ -111,9 +114,8 @@ final class InstallTest extends ApplicationPasswordsKernelTestBase {
       $this->assertFalse($schema->tableExists($table), $table);
     }
     $this->assertTrue($this->container->get('config.factory')->get('application_passwords.settings')->isNew());
-    foreach ([ApplicationPasswordAuth::FLOOD_EVENT, ApplicationPasswordAuth::JUNK_FLOOD_EVENT] as $event) {
-      $this->assertTrue($flood->isAllowed($event, 1, 3600, 'ip-203.0.113.10'), "$event cleared.");
-    }
+    $this->assertTrue($flood->isAllowed(ApplicationPasswordAuth::FLOOD_EVENT, 1, 3600, 'ip-203.0.113.10'), 'Failures cleared.');
+    $this->assertTrue($flood->isAllowed(ApplicationPasswordAuth::INSECURE_WARNING_EVENT, 1, ApplicationPasswordAuth::INSECURE_WARNING_INTERVAL, $warning), 'Warning throttle cleared.');
   }
 
 }

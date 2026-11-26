@@ -231,7 +231,8 @@ final class UserInterfaceTest extends BrowserTestBase {
     $support = $this->drupalCreateUser(['create application passwords for other accounts', 'access site reports'], 'acme-support');
     $this->drupalLogin($support);
     $this->drupalGet("/user/{$this->owner->id()}/application-passwords/add");
-    $this->assertSession()->pageTextContains('This password will act as acme-owner.');
+    $this->assertSession()->pageTextContains('This password will act as acme-owner, including on its own content and account settings.');
+    $this->assertSession()->pageTextContains('loses any you lose later');
     $this->assertSession()->pageTextContains('The 1 permission you both have now');
     $this->assertSession()->fieldNotExists('permissions[application_passwords][list][use application passwords]');
     $this->submitForm(['label' => 'Support sync', 'expiration' => '7'], 'Create application password');
@@ -364,6 +365,8 @@ final class UserInterfaceTest extends BrowserTestBase {
       '{"token":"' . $token . '"}',
       'https://acme-owner:' . $token . '@example.test/',
       'Authorization: Basic ' . base64_encode('acme-owner:' . $token),
+      // A whole log line, with the password well past 128 characters.
+      '2026-11-26 10:00:00 worker-3 POST https://example.test/jsonapi/node/article?include=field_tags status=401 attempt=3 Authorization: Bearer ' . $token,
     ];
     foreach ($shapes as $shape) {
       $this->submitForm(['search' => $shape], 'Search');
@@ -439,7 +442,7 @@ final class UserInterfaceTest extends BrowserTestBase {
       'route_groups[1][accept]' => 'never',
       'require_route_group' => TRUE,
       'notify_owner' => FALSE,
-      'flood_junk_limit' => '500',
+      'flood_limit' => '20',
     ], 'Save configuration');
     $this->assertSession()->pageTextContains('The configuration options have been saved.');
 
@@ -453,7 +456,7 @@ final class UserInterfaceTest extends BrowserTestBase {
     $this->assertSame('never', $config->get('route_groups')['jsonapi']['accept']);
     $this->assertTrue($config->get('require_route_group'));
     $this->assertFalse($config->get('notify_owner'));
-    $this->assertSame(500, $config->get('flood.junk_limit'));
+    $this->assertSame(20, $config->get('flood.limit'));
 
     $this->submitForm([
       'route_groups[4][id]' => 'Bad ID',

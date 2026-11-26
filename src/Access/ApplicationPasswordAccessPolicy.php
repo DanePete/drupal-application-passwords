@@ -20,13 +20,20 @@ use Drupal\Core\Session\RefinableCalculatedPermissionsInterface;
  *
  * effective = (what the owner holds now)
  *           ∩ (permissions of the owner's roles in the role scope)
- *           ∩ (the permission list).
+ *           ∩ (the permission list)
+ *           ∩ (what the creator holds now, for a password made for another
+ *              account).
  *
- * A missing role scope or permission list does not narrow anything, and the
- * result can never exceed the owner. Super users and admin roles keep "all
- * permissions" only when the scope leaves them untouched. Role changes,
- * revoked role permissions and the scope all take effect on the next
- * calculation.
+ * A missing role scope, permission list or creator does not narrow
+ * anything, and the result can never exceed the owner or the creator. Super
+ * users and admin roles keep "all permissions" only when the scope leaves
+ * them untouched. Role changes, revoked role permissions, the creator's
+ * changes and the scope all take effect on the next request: they are part of
+ * the "user.application_password" cache context value.
+ *
+ * The policy is tagged with priority -10000, so it runs after every other
+ * policy, in both the calculate and the alter phase: nothing another module
+ * grants or adds can widen a scoped password.
  *
  * The request itself runs as a session whose roles are narrowed too (see
  * AuthenticatedApplicationPassword::getEffectiveRoles()). A password limited
@@ -35,8 +42,9 @@ use Drupal\Core\Session\RefinableCalculatedPermissionsInterface;
  * them down to the list.
  *
  * In every other access policy scope (for example the Group module's), a
- * permission-limited password gets nothing: its list names Drupal
- * permissions only, so other systems fail closed. A password limited only by
+ * permission-limited password, or one made for another account, gets
+ * nothing: its list names Drupal permissions only, so other systems fail
+ * closed. A password limited only by
  * role leaves other scopes to their own policies, which see the narrowed
  * roles.
  */
@@ -82,7 +90,7 @@ final class ApplicationPasswordAccessPolicy extends AccessPolicyBase {
       return;
     }
     if ($scope !== AccessPolicyInterface::SCOPE_DRUPAL) {
-      if ($current->hasPermissionScope()) {
+      if ($current->hasPermissionScope() || $current->hasCreatorScope()) {
         $calculated_permissions->removeItemsByScope($scope);
       }
       return;
@@ -105,6 +113,9 @@ final class ApplicationPasswordAccessPolicy extends AccessPolicyBase {
     }
     if ($current->hasPermissionScope()) {
       $sets[] = $current->permissions;
+    }
+    if ($current->creatorPermissions !== NULL) {
+      $sets[] = $current->creatorPermissions;
     }
     if ($sets === []) {
       return;

@@ -29,8 +29,9 @@ core since 5.6, with the parts WordPress leaves out:
   request.
 - **Passwords for other accounts, safely.** Creating a password for another
   account (a service account, say) needs its own restricted permission. The
-  creator can only grant what they hold themselves, the account is emailed,
-  and the password dies with the creator's account.
+  password can never do more than its creator can do now: what the creator
+  loses, it loses on the next request. The account is emailed, and the
+  password dies with the creator's account.
 - **Safe by construction.** HTTPS only unless allowed, and flood control on
   failures that never locks out a valid password. It can never sign in to the
   site UI, and can never change an account password or email address or
@@ -68,7 +69,7 @@ The permissions:
 | Permission | Restricted | Allows |
 |---|---|---|
 | Use application passwords | No | Creating, viewing and revoking one's own passwords, and authenticating with them. |
-| Create application passwords for other accounts | Yes | Creating passwords that act as another account, limited to the permissions and roles the creator and the account both hold. |
+| Create application passwords for other accounts | Yes | Creating passwords that act as another account, limited to the permissions and roles the creator and the account both hold, now. Such a password also reaches what belongs to the account: its content, through "own" permissions both hold, and its account settings (see "What a scope covers"). |
 | View and revoke any application password | Yes | The overview of every password, and revoking any of them. Suits support staff responding to a leak. |
 | Administer application passwords | Yes | The settings page only. |
 
@@ -90,7 +91,7 @@ application passwords** permission.
 | Suggested lifetime | 90 days | Preselected on the add form. |
 | Revoke on password change | On | Logins that only rehash the stored password are not changes. |
 | Email the account when someone else creates one | On | Covers administrators and Drush; `drush ap-create --skip-notify` skips it once. |
-| Flood control | 50 wrong secrets and 1,000 unknown passwords per IP per hour | Beyond those, failing requests get `429 Too Many Requests`. A correct password is never turned away. |
+| Flood control | 50 failed attempts per IP per hour | Wrong, revoked and made-up passwords count alike. Beyond the limit, failing requests get `429 Too Many Requests`. A correct password is never turned away. |
 | Keep last-used IP for | 30 days | 0 never records it. Cron erases older ones. |
 | Record use at most every | 60 seconds | Keeps busy integrations from writing on every request. |
 | Delete expired passwords after | 30 days | Expired passwords stop working at once; this only controls how long they stay listed. |
@@ -131,9 +132,19 @@ same for another account, such as a service account, at
 - gets an explicit list of the permissions both the creator and the account
   hold at that moment (it never gains permissions later), and may act only
   with roles both hold;
+- is checked against its creator on every request as well: a permission or
+  role the creator loses is gone from the password on the next request, and
+  the password stops working while the creator lacks **Create application
+  passwords for other accounts** (it works again if they regain it);
 - records its creator, shown in every list and in introspection;
 - is announced to the account by email (configurable);
 - is revoked if the creator's account is blocked or deleted.
+
+Such a password acts as the account, so it also reaches what belongs to the
+account: its content, through "own" permissions both hold (such as "Edit own
+article content"), and its account settings, which users may always edit
+(apart from the password and email address, which no application password can
+change). Grant the permission only to people trusted with those accounts.
 
 The password is shown once, with a copy button, and cannot be retrieved
 again. It looks like `dap_` followed by 50 letters and digits.
@@ -249,18 +260,25 @@ The provider (`application_passwords`, priority 110, ahead of `basic_auth`'s
 every request it checks, in this order:
 
 1. Selector lookup and hash comparison.
-2. HTTPS. A genuine password that arrived over plain HTTP is refused, and the
-   log names it as exposed.
-3. Flood control, only if the password was not genuine. A wrong secret for a
-   real password and an unknown password have separate budgets per IP, and a
-   genuine password is never turned away, whatever else the same address
-   sent. Refusals of genuine passwords (expired, IP, account) are never
-   counted.
+2. Flood control, only if the password was not genuine. Wrong, revoked and
+   made-up passwords share one budget per IP and get the same response, so a
+   `429` says nothing about whether an identifier exists. A genuine password
+   never reaches this step, so it is never turned away, whatever else the
+   same address sent. Refusals of genuine passwords (expired, IP, account)
+   are never counted.
+3. HTTPS. A genuine password that arrived over plain HTTP, as Drupal sees the
+   request, is refused. A warning naming it is logged at most once a day: it
+   may have crossed the network unencrypted, or a proxy may be handling HTTPS
+   without Drupal's reverse proxy settings.
 4. That the Basic user name names the owner.
 5. Expiry.
 6. That the owner is active and holds **Use application passwords**.
 7. The IP limits.
-8. The `AUTHENTICATED` event, whose subscribers may still refuse.
+8. For a password made for another account: that its creator is active and
+   still holds **Create application passwords for other accounts**. The
+   creator's current permissions and roles then limit the password (see
+   "What a scope covers").
+9. The `AUTHENTICATED` event, whose subscribers may still refuse.
 
 Nothing about a successful authentication is cached between requests, so a
 revoked or expired password fails on the next request, even with Page Cache,
@@ -280,8 +298,8 @@ document. Each refusal carries a `WWW-Authenticate` challenge in the scheme
 the client used (RFC 7617 or RFC 6750) and the right status:
 
 - 401 for an invalid or expired password;
-- 403 for plain HTTP, an owner who may no longer use it, a disallowed IP or
-  a subscriber's refusal;
+- 403 for plain HTTP, an owner who may no longer use it, a creator who may
+  no longer grant it, a disallowed IP or a subscriber's refusal;
 - 429 for too many failures. Its `Retry-After` is the whole flood window, an
   upper bound, because flood backends do not report when the oldest failure
   ages out.
@@ -326,11 +344,20 @@ narrowed:
 Super users and admin roles keep "all permissions" only when neither scope
 limits them.
 
+A password made for another account always has a permission list, and is
+also limited by its creator **as they are now**: its permissions are
+intersected with the creator's current permissions, and a role scope with the
+creator's current roles. What the creator loses, the password loses on the
+next request.
+
 **What this reaches.** Each line has a test:
 
-- Every `hasPermission()` call and every access handler, through core's
-  Access Policy API. That includes checks made on the owner's user entity
-  during the request (`PermissionScopeTest::testPermissionScope`).
+- Every permission check, through core's Access Policy API: `hasPermission()`
+  wherever it is called, including on the owner's user entity during the
+  request (`PermissionScopeTest::testPermissionScope`).
+- Permissions that other modules' access policies grant or add. This
+  module's policy runs after all others (priority -10000), so none can add to
+  a scoped password (`testLaterPoliciesCannotWiden`).
 - Checks that look at roles: `hasRole()`, `getRoles()`, Views "Role" access
   and block visibility by role. A password limited only to permissions acts
   with no role but "authenticated", so these fail closed
@@ -344,12 +371,24 @@ limits them.
 - Changes to the owner's roles and to role permissions take effect on the
   next calculation (`testScopeCannotExceedOwner`,
   `testCalculationsAreCachedPerScope`).
+- For a password made for another account, the creator's current
+  permissions and roles, and their permission to create it
+  (`testCreatorScopeFollowsCreator`).
 
 **What it does not reach:**
 
-- Node grants and other access keyed on the **user ID**, such as "the
-  owner's own unpublished content", or a private message module's per-user
-  grants. The request is still the owner.
+- Access keyed on the **user ID**, because the request is still the owner:
+  - the owner's own content, through "own" permissions in the scope (such as
+    "Edit own article content");
+  - the owner's own account settings, which users may always edit (apart
+    from the password and email address, which no application password can
+    change);
+  - node grants and similar per-user grants, such as the owner's own
+    unpublished content or a private message module's.
+
+  For a password made for another account, this is what its creator reaches
+  beyond their own account. Grant **Create application passwords for other
+  accounts** only to people trusted with those accounts.
 - Code that **loads the owner's user entity** and reads its roles directly
   (`User::load($uid)->getRoles()`) rather than the current user's. Its
   `hasPermission()` is limited; its role list is not.
@@ -365,11 +404,18 @@ caches must keep them apart:
 
 - The module decorates the `user` cache context. Under a scoped password its
   value is `<uid>:scope-<key>`, where the key covers the permission list, the
-  role scope and the owner's current roles. Every per-user cache entry is
-  kept apart per scope, and core's rule that `user` implies `user.permissions`
-  and `user.roles` holds again.
-- The `user.roles` and `user.permissions` contexts follow the narrowed
-  session and permissions directly.
+  role scope, the owner's current roles and, for a password made for another
+  account, the creator's current roles and permissions. Every per-user cache
+  entry is kept apart per scope, and core's rule that `user` implies
+  `user.permissions` and `user.roles` holds again.
+- It decorates `user.roles` and `user.is_super_user` the same way. Under a
+  permission-only scope the request has just "authenticated" but keeps its
+  listed permissions, so the same roles no longer mean the same permissions:
+  a cache entry keyed by `user.roles` alone, built for the password, would
+  otherwise be served to every authenticated-only user
+  (`testRoleKeyedCachesStayApart`).
+- The `user.permissions` context hashes the narrowed permissions, so it is
+  right as it is.
 - The access policy has a persistent context, `user.application_password`,
   with the same key, so calculated permissions are cached per scope and an
   account with the owner's roles never shares the owner's limited result.
@@ -401,8 +447,9 @@ and revokes nothing.
 The module's log messages identify passwords by ID only: no user name, email,
 label or IP address. Drupal's logger itself still records the client address
 and user ID with every entry (dblog's hostname column, syslog's `!ip`). Only
-refusals of real passwords are logged, never made-up ones, so an attack
-cannot flood the log.
+refusals of real passwords are logged, never made-up ones or flood refusals,
+and the plain-HTTP warning at most once a day per password, so an attack or a
+misconfigured client cannot flood the log.
 
 The last-used IP is kept only as long as configured, and cron erases it.
 Usage is written straight to the table at most once per interval, so a busy
@@ -473,7 +520,7 @@ for examples.
 | Event | Class | When |
 |---|---|---|
 | `CREATED` | `ApplicationPasswordCreatedEvent` | After a password is created. Never carries the plain text. |
-| `AUTHENTICATED` | `ApplicationPasswordAuthenticatedEvent` | Every authenticated request, after all checks pass. `deny()` refuses it with a 403. |
+| `AUTHENTICATED` | `ApplicationPasswordAuthenticatedEvent` | Every authenticated request, after all checks pass. `deny()` refuses it with a 403. The scope is not in effect yet, so subscribers must not check the owner's permissions: core keeps the permissions hash for the rest of the request, and one computed here would be the full one. |
 | `AUTHENTICATION_FAILED` | `ApplicationPasswordAuthenticationFailedEvent` | A refused request, with the reason and the recognized password ID. |
 | `REVOKED` | `ApplicationPasswordRevokedEvent` | A password is revoked or deleted by any code path, with the reason. |
 
@@ -487,8 +534,8 @@ for examples.
   as their access.
 - **Authentication provider ID** `application_passwords`: list it in a
   route's `_auth` option or a REST resource's authentication.
-- **Cache contexts**: `user.application_password`, and the decorated `user`
-  context, both described above.
+- **Cache contexts**: `user.application_password`, and the decorated `user`,
+  `user.roles` and `user.is_super_user` contexts, all described above.
 
 ## Troubleshooting
 

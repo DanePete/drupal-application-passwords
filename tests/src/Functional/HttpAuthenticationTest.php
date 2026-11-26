@@ -147,7 +147,7 @@ final class HttpAuthenticationTest extends BrowserTestBase {
    * Failures from one address are throttled; a valid password never is.
    */
   public function testFloodControl(): void {
-    $this->config('application_passwords.settings')->set('flood.junk_limit', 2)->save();
+    $this->config('application_passwords.settings')->set('flood.limit', 2)->save();
     $new = $this->createPassword();
     $revoked = $this->createPassword('Revoked');
     $this->manager()->revoke($revoked->applicationPassword, 'owner');
