@@ -32,6 +32,21 @@ use Symfony\Component\HttpFoundation\Request;
 final class AuthenticationBenchmark extends ApplicationPasswordsKernelTestBase {
 
   /**
+   * {@inheritdoc}
+   *
+   * With dblog, so log writes are real database inserts.
+   */
+  protected static $modules = ['system', 'user', 'dblog', 'application_passwords'];
+
+  /**
+   * {@inheritdoc}
+   */
+  protected function setUp(): void {
+    parent::setUp();
+    $this->installSchema('dblog', ['watchdog']);
+  }
+
+  /**
    * Iterations per measurement.
    */
   protected const ITERATIONS = 2000;
@@ -67,7 +82,22 @@ final class AuthenticationBenchmark extends ApplicationPasswordsKernelTestBase {
       $this->authenticate($this->apiRequest($token, 'acme-bench'));
     }, 500);
 
-    $results["refusal (unknown selector), $count passwords"] = $this->time(fn () => $this->authenticate($this->apiRequest(Token::generate()->toString(), 'acme-bench', TRUE, '198.51.100.' . random_int(1, 254))), 500);
+    // A wrong secret for a real identifier must cost what a made-up one
+    // does, or the timing tells which identifiers exist. Fresh addresses keep
+    // the flood limit out of the way; the order alternates to share any drift.
+    $wrong = substr($token, 0, 4 + Token::SELECTOR_LENGTH) . str_repeat('Z', Token::SECRET_LENGTH);
+    $wrong .= Token::checksum($wrong);
+    $address = static fn (): string => '198.51.' . random_int(0, 255) . '.' . random_int(1, 254);
+    foreach ([1, 2] as $round) {
+      $made_up = fn () => $this->authenticate($this->apiRequest(Token::generate()->toString(), 'acme-bench', TRUE, $address()));
+      $live = fn () => $this->authenticate($this->apiRequest($wrong, 'acme-bench', TRUE, $address()));
+      $results["refusal (unknown selector), $count passwords, round $round"] = $this->time($made_up, 1000);
+      $results["refusal (wrong secret, live selector), round $round"] = $this->time($live, 1000);
+    }
+    $logger = $this->container->get('logger.channel.application_passwords');
+    $context = ['@id' => 1, '@reason' => 'wrong_secret'];
+    $notice = static fn () => $logger->notice('Application password @id refused: @reason.', $context);
+    $results['for comparison: one dblog notice (no longer written)'] = $this->time($notice, 1000);
 
     // Permission checks under a limited password versus an unlimited one.
     $this->authenticate($this->apiRequest($token, 'acme-bench'));

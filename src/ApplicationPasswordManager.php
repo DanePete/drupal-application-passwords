@@ -173,6 +173,8 @@ class ApplicationPasswordManager implements ApplicationPasswordManagerInterface 
       'allowed_ips' => array_values(array_unique($options['allowed_ips'] ?? [])),
       'expires' => $options['expires'] ?? NULL,
       'created_by' => $creator?->id(),
+      'owner_uuid' => $owner->uuid(),
+      'creator_uuid' => $creator === NULL ? NULL : $this->loadUser((int) $creator->id())?->uuid(),
     ]);
     $entity->save();
 
@@ -204,6 +206,37 @@ class ApplicationPasswordManager implements ApplicationPasswordManagerInterface 
       return NULL;
     }
     return $entity;
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function checkToken(Token $token): array {
+    if (!Token::isSelector($token->selector)) {
+      return ['id' => NULL, 'genuine' => FALSE];
+    }
+    // One query whatever the answer, and no entity load until the secret
+    // matches: a wrong secret for a real password then costs what a made-up
+    // one does, and its timing does not tell that the identifier exists.
+    $row = $this->database->select('application_password', 'ap')
+      ->fields('ap', ['id', 'selector', 'secret_hash'])
+      ->condition('selector', $token->selector)
+      ->range(0, 1)
+      ->execute()
+      ->fetchAssoc();
+    // Guard against a case-insensitive collation on an unusual database.
+    if (!$row || !hash_equals((string) $row['selector'], $token->selector)) {
+      return ['id' => NULL, 'genuine' => FALSE];
+    }
+    return ['id' => (int) $row['id'], 'genuine' => $token->matches((string) $row['secret_hash'])];
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function load(int $id): ?ApplicationPasswordInterface {
+    $entity = $this->getStorage()->load($id);
+    return $entity instanceof ApplicationPasswordInterface ? $entity : NULL;
   }
 
   /**
@@ -316,6 +349,22 @@ class ApplicationPasswordManager implements ApplicationPasswordManagerInterface 
   /**
    * {@inheritdoc}
    */
+  public function revokeOrphans(int $uid, string $uuid): int {
+    $count = 0;
+    foreach (['uid' => 'owner_uuid', 'created_by' => 'creator_uuid'] as $field => $uuid_field) {
+      $query = $this->getStorage()->getQuery()->accessCheck(FALSE)->condition($field, $uid);
+      $query->condition($query->orConditionGroup()
+        ->notExists($uuid_field)
+        ->condition($uuid_field, $uuid, '<>'));
+      $reason = $field === 'uid' ? ApplicationPasswordEvents::REASON_ACCOUNT_DELETED : ApplicationPasswordEvents::REASON_CREATOR_REMOVED;
+      $count += $this->deleteInChunks($query->execute(), $reason);
+    }
+    return $count;
+  }
+
+  /**
+   * {@inheritdoc}
+   */
   public function getGrantablePermissions(UserInterface $owner, ?AccountInterface $creator = NULL): array {
     $limit_by_creator = $creator !== NULL && $this->isForOther($owner, $creator);
     return array_filter(
@@ -390,6 +439,14 @@ class ApplicationPasswordManager implements ApplicationPasswordManagerInterface 
    */
   protected function getStorage(): EntityStorageInterface {
     return $this->entityTypeManager->getStorage('application_password');
+  }
+
+  /**
+   * Loads a user entity, for an account that may be a session.
+   */
+  protected function loadUser(int $uid): ?UserInterface {
+    $user = $this->entityTypeManager->getStorage('user')->load($uid);
+    return $user instanceof UserInterface ? $user : NULL;
   }
 
 }

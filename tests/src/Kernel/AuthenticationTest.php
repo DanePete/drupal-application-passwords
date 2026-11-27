@@ -276,6 +276,38 @@ final class AuthenticationTest extends ApplicationPasswordsKernelTestBase {
   }
 
   /**
+   * Refusals of genuine passwords are logged once a day; wrong secrets never.
+   *
+   * A forgotten client polling with an expired password would otherwise log
+   * on every request. A wrong secret is not logged at all, so a real
+   * identifier is refused as fast as a made-up one, but its event is kept.
+   */
+  public function testRefusalNoticesAreThrottled(): void {
+    $logger = new CollectingLogger();
+    $this->container->get('logger.factory')->addLogger($logger, RfcLogLevel::DEBUG);
+    $owner = $this->createOwner([], 'acme-bot');
+    $now = $this->container->get('datetime.time')->getCurrentTime();
+    $expiring = $this->createPassword($owner, ['expires' => $now + 60], 'Expiring');
+    $limited = $this->createPassword($owner, ['allowed_ips' => ['198.51.100.0/24']], 'Limited');
+    $token = $this->createPassword($owner)->getPassword();
+    $id = (int) $this->manager->findByToken($token)?->id();
+    $wrong_secret = substr($token, 0, 4 + Token::SELECTOR_LENGTH) . str_repeat('Z', Token::SECRET_LENGTH);
+    $wrong_secret .= Token::checksum($wrong_secret);
+    AdjustableTime::$offset = 120;
+
+    for ($i = 0; $i < 3; $i++) {
+      $this->assertRefused($this->apiRequest($expiring->getPassword(), 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_EXPIRED, (int) $expiring->applicationPassword->id());
+      $this->assertRefused($this->apiRequest($limited->getPassword(), 'acme-bot'), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_IP, (int) $limited->applicationPassword->id());
+      // The event is kept for a wrong secret; only the log entry is not.
+      $this->assertRefused($this->apiRequest($wrong_secret, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $id);
+    }
+    $this->assertCount(1, $logger->matching('Application password ' . $expiring->applicationPassword->id() . ' refused: expired.'));
+    $this->assertCount(1, $logger->matching('Application password ' . $limited->applicationPassword->id() . ' refused: ip_not_allowed.'));
+    $this->assertSame([], $logger->matching('Application password ' . $id . ' refused'));
+    $this->assertSame([], $logger->matching(ApplicationPasswordEvents::FAILURE_WRONG_SECRET));
+  }
+
+  /**
    * Authentication never touches the slow password hashing service.
    *
    * Core's password service costs about 215 ms per check at PHP 8.4's

@@ -69,7 +69,7 @@ The permissions:
 | Permission | Restricted | Allows |
 |---|---|---|
 | Use application passwords | No | Creating, viewing and revoking one's own passwords, and authenticating with them. |
-| Create application passwords for other accounts | Yes | Creating passwords that act as another account, limited to the permissions and roles the creator and the account both hold, now. Such a password also reaches what belongs to the account: its content, through "own" permissions both hold, and its account settings (see "What a scope covers"). |
+| Create application passwords for other accounts | Yes | Creating passwords that act as another account, limited to the permissions and roles the creator and the account both hold, now. Such a password also reaches what belongs to the account: its content, through "own" permissions both hold, and its account settings and profile, which it can read (email address included) and edit (see "What a scope covers"). |
 | View and revoke any application password | Yes | The overview of every password, and revoking any of them. Suits support staff responding to a leak. |
 | Administer application passwords | Yes | The settings page only. |
 
@@ -142,9 +142,10 @@ same for another account, such as a service account, at
 
 Such a password acts as the account, so it also reaches what belongs to the
 account: its content, through "own" permissions both hold (such as "Edit own
-article content"), and its account settings, which users may always edit
-(apart from the password and email address, which no application password can
-change). Grant the permission only to people trusted with those accounts.
+article content"), and its account settings and profile, which users may
+always read, email address included, and edit (apart from the password and
+email address, which no application password can change). Grant the
+permission only to people trusted with those accounts.
 
 The password is shown once, with a copy button, and cannot be retrieved
 again. It looks like `dap_` followed by 50 letters and digits.
@@ -259,7 +260,9 @@ The provider (`application_passwords`, priority 110, ahead of `basic_auth`'s
 100) claims a request only when it carries a password in this format. On
 every request it checks, in this order:
 
-1. Selector lookup and hash comparison.
+1. Selector lookup and hash comparison, in one query that reads the stored
+   hash without loading the entity, so a wrong secret for a real password
+   takes as long to refuse as a made-up one.
 2. Flood control, only if the password was not genuine. Wrong, revoked and
    made-up passwords share one budget per IP and get the same response, so a
    `429` says nothing about whether an identifier exists. A genuine password
@@ -272,10 +275,16 @@ every request it checks, in this order:
    without Drupal's reverse proxy settings.
 4. That the Basic user name names the owner.
 5. Expiry.
-6. That the owner is active and holds **Use application passwords**.
+6. That the owner is still the account the password was made for, is active,
+   and holds **Use application passwords**. The owner's UUID is stored with
+   the password, so an account that reuses a removed account's user ID (after
+   rows were deleted behind the entity API, or a migration was rolled back and
+   run again) does not inherit its passwords. Such leftovers are also revoked
+   when the new account is created, so they are never listed on it.
 7. The IP limits.
-8. For a password made for another account: that its creator is active and
-   still holds **Create application passwords for other accounts**. The
+8. For a password made for another account: that its creator is still the
+   same account (by UUID, as for the owner), is active and still holds
+   **Create application passwords for other accounts**. The
    creator's current permissions and roles then limit the password (see
    "What a scope covers").
 9. The `AUTHENTICATED` event, whose subscribers may still refuse.
@@ -380,9 +389,9 @@ next request.
 - Access keyed on the **user ID**, because the request is still the owner:
   - the owner's own content, through "own" permissions in the scope (such as
     "Edit own article content");
-  - the owner's own account settings, which users may always edit (apart
-    from the password and email address, which no application password can
-    change);
+  - the owner's own account settings and profile, which users may always
+    read, email address included, and edit (apart from the password and email
+    address, which no application password can change);
   - node grants and similar per-user grants, such as the owner's own
     unpublished content or a private message module's.
 
@@ -446,10 +455,15 @@ and revokes nothing.
 
 The module's log messages identify passwords by ID only: no user name, email,
 label or IP address. Drupal's logger itself still records the client address
-and user ID with every entry (dblog's hostname column, syslog's `!ip`). Only
-refusals of real passwords are logged, never made-up ones or flood refusals,
-and the plain-HTTP warning at most once a day per password, so an attack or a
-misconfigured client cannot flood the log.
+and user ID with every entry (dblog's hostname column, syslog's `!ip`).
+
+Only refusals of a genuine password are logged (expired, blocked owner,
+creator, IP, user name, plain HTTP, a subscriber's refusal), and each at most
+once a day per password and reason, so a forgotten client cannot flood the
+log. Made-up passwords, wrong secrets and flood refusals are never logged:
+for a wrong secret the log write would make a real identifier measurably
+slower to refuse than a made-up one. Every refusal still dispatches
+`AUTHENTICATION_FAILED`, for alerting.
 
 The last-used IP is kept only as long as configured, and cron erases it.
 Usage is written straight to the table at most once per interval, so a busy

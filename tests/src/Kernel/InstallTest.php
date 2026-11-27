@@ -84,7 +84,7 @@ final class InstallTest extends ApplicationPasswordsKernelTestBase {
     $owner = $this->createOwner([], 'acme-dev');
     $created = $this->createPassword($owner);
     $token = $created->getPassword();
-    $warning = 'pw-' . $created->applicationPassword->id();
+    $warning = 'pw-' . $created->applicationPassword->id() . '-insecure';
     // One unknown password and one wrong secret from this address, and the
     // real one over plain HTTP, which is logged once and then throttled.
     $this->authenticate($this->apiRequest(Token::generate()->toString(), 'acme-dev'));
@@ -95,7 +95,7 @@ final class InstallTest extends ApplicationPasswordsKernelTestBase {
     // uninstall hook clears, as the container is rebuilt afterwards.
     $flood = $this->container->get('flood');
     $this->assertFalse($flood->isAllowed(ApplicationPasswordAuth::FLOOD_EVENT, 2, 3600, 'ip-203.0.113.10'));
-    $this->assertFalse($flood->isAllowed(ApplicationPasswordAuth::INSECURE_WARNING_EVENT, 1, ApplicationPasswordAuth::INSECURE_WARNING_INTERVAL, $warning));
+    $this->assertFalse($flood->isAllowed(ApplicationPasswordAuth::LOG_THROTTLE_EVENT, 1, ApplicationPasswordAuth::LOG_THROTTLE_INTERVAL, $warning));
 
     // Core refuses to uninstall while content exists, as for any entity type.
     $storage = $this->container->get('entity_type.manager')->getStorage('application_password');
@@ -115,7 +115,7 @@ final class InstallTest extends ApplicationPasswordsKernelTestBase {
     }
     $this->assertTrue($this->container->get('config.factory')->get('application_passwords.settings')->isNew());
     $this->assertTrue($flood->isAllowed(ApplicationPasswordAuth::FLOOD_EVENT, 1, 3600, 'ip-203.0.113.10'), 'Failures cleared.');
-    $this->assertTrue($flood->isAllowed(ApplicationPasswordAuth::INSECURE_WARNING_EVENT, 1, ApplicationPasswordAuth::INSECURE_WARNING_INTERVAL, $warning), 'Warning throttle cleared.');
+    $this->assertTrue($flood->isAllowed(ApplicationPasswordAuth::LOG_THROTTLE_EVENT, 1, ApplicationPasswordAuth::LOG_THROTTLE_INTERVAL, $warning), 'Warning throttle cleared.');
   }
 
 }

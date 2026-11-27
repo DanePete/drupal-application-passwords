@@ -21,7 +21,10 @@ interface ApplicationPasswordInterface extends ContentEntityInterface, EntityOwn
    * Returns the owner, or NULL if the account no longer exists.
    *
    * EntityOwnerInterface::getOwner() promises an account; this does not, for
-   * code that must not fail on an orphaned row.
+   * code that must not fail on an orphaned row. An account that now holds
+   * the owner's user ID but not the owner's UUID (the ID was reused after
+   * the owner's rows were removed without the entity API) is not the owner,
+   * and NULL is returned.
    */
   public function getOwnerAccount(): ?UserInterface;
 
@@ -78,7 +81,9 @@ interface ApplicationPasswordInterface extends ContentEntityInterface, EntityOwn
    * Returns the account that created the password, if it still exists.
    *
    * NULL for passwords created from the command line or in code without a
-   * creator, and for creators that no longer exist.
+   * creator, and for creators that no longer exist. Like the owner, an
+   * account holding the creator's user ID but not the creator's UUID is not
+   * the creator.
    */
   public function getCreator(): ?UserInterface;
 

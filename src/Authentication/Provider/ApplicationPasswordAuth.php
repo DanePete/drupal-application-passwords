@@ -26,6 +26,7 @@ use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\UserSession;
 use Drupal\user\UserInterface;
 use Psr\Log\LoggerInterface;
+use Psr\Log\LogLevel;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
@@ -78,14 +79,14 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
   public const FLOOD_EVENT = 'application_passwords.failed_ip';
 
   /**
-   * Flood event that throttles the plain-HTTP warning, per password.
+   * Flood event that throttles log messages, per password and reason.
    */
-  public const INSECURE_WARNING_EVENT = 'application_passwords.insecure_warning';
+  public const LOG_THROTTLE_EVENT = 'application_passwords.logged';
 
   /**
-   * How often the plain-HTTP warning is logged for one password, in seconds.
+   * How often a refusal is logged for one password and reason, in seconds.
    */
-  public const INSECURE_WARNING_INTERVAL = 86400;
+  public const LOG_THROTTLE_INTERVAL = 86400;
 
   /**
    * The permission a creator needs, now, for passwords made for others.
@@ -153,10 +154,11 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
     }
     $config = $this->configFactory->get('application_passwords.settings');
 
-    // Look the password up first: a genuine password is never turned away
-    // by other clients' failures from the same address.
-    $application_password = $this->manager->findBySelector($credentials->token->selector);
-    $genuine = $application_password !== NULL && $credentials->token->matches($application_password->getSecretHash());
+    // Check the password first: a genuine password is never turned away by
+    // other clients' failures from the same address. The check reads one row
+    // and loads nothing, so a wrong secret for a real password costs the
+    // same as a made-up password.
+    ['id' => $id, 'genuine' => $genuine] = $this->manager->checkToken($credentials->token);
 
     // Anything that is not a genuine password counts against one per-IP
     // budget, whether its selector exists or not and over HTTP or HTTPS. A
@@ -173,47 +175,49 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
 
     if (!$request->isSecure() && !$config->get('allow_insecure')) {
       if ($genuine) {
-        $this->warnInsecure($application_password);
+        $this->logOnce((int) $id, ApplicationPasswordEvents::FAILURE_INSECURE, LogLevel::WARNING, 'Application password @id was refused because the request reached Drupal over plain HTTP. If a proxy or CDN handles HTTPS in front of this site, configure the reverse proxy settings in settings.php; the status report shows the address and scheme Drupal sees. Otherwise the password may have crossed the network unencrypted, and should be revoked and replaced. Logged at most once a day for each password.');
       }
-      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_INSECURE, $genuine ? $application_password : NULL);
+      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_INSECURE, $genuine ? $id : NULL);
     }
 
     if (!$genuine) {
-      // Both get the same response; only the log and event tell them apart.
-      return $application_password !== NULL
-        ? $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_WRONG_SECRET, $application_password)
-        : $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
+      // Both get the same response; only the event tells them apart.
+      return $this->refuse($request, $credentials, $id !== NULL ? ApplicationPasswordEvents::FAILURE_WRONG_SECRET : ApplicationPasswordEvents::FAILURE_INVALID, $id);
     }
 
     // From here the password is genuine: refusals are reported to the client
     // and the log, but never counted towards flood control.
+    $application_password = $this->manager->load((int) $id);
+    if ($application_password === NULL) {
+      // Revoked between the check and the load.
+      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
+    }
     $owner = $application_password->getOwnerAccount();
+    if ($owner === NULL) {
+      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_ACCOUNT, $id);
+    }
     if ($credentials->scheme === Credentials::BASIC && !$this->userNameMatches($owner, (string) $credentials->username)) {
-      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_USERNAME, $application_password);
+      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_USERNAME, $id);
     }
     if ($application_password->isExpired($this->time->getCurrentTime())) {
-      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_EXPIRED, $application_password);
+      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_EXPIRED, $id);
     }
-    if ($owner === NULL || $owner->isBlocked() || !$owner->hasPermission('use application passwords')) {
-      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_ACCOUNT, $application_password);
+    if ($owner->isBlocked() || !$owner->hasPermission('use application passwords')) {
+      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_ACCOUNT, $id);
     }
     $allowed_ips = $application_password->getAllowedIps();
     if ($allowed_ips && !IpRange::matches($request->getClientIp(), $allowed_ips)) {
-      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_IP, $application_password);
+      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_IP, $id);
     }
     $creator_cap = $this->creatorCap($application_password);
     if ($creator_cap === FALSE) {
-      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_CREATOR, $application_password);
+      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_CREATOR, $id);
     }
 
     $event = new ApplicationPasswordAuthenticatedEvent($application_password, $request);
     $this->eventDispatcher->dispatch($event, ApplicationPasswordEvents::AUTHENTICATED);
     if ($event->isDenied()) {
-      $this->logger->notice('Application password @id was refused by an event subscriber: @reason', [
-        '@id' => $application_password->id(),
-        '@reason' => $event->getDenialReason(),
-      ]);
-      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_DENIED, $application_password);
+      return $this->refuse($request, $credentials, ApplicationPasswordEvents::FAILURE_DENIED, $id, (string) $event->getDenialReason());
     }
 
     $current = AuthenticatedApplicationPassword::fromEntity(
@@ -265,23 +269,31 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
   }
 
   /**
-   * Logs that a genuine password arrived over plain HTTP, once a day at most.
+   * Logs a message about a password at most once a day per reason.
    *
-   * Plain HTTP as Drupal sees it: behind a proxy or CDN that terminates HTTPS
-   * without Drupal's reverse proxy settings, the password may well have been
-   * encrypted on the network, so the message says what to check rather than
-   * asserting a leak. The throttle keeps a misconfigured client from filling
-   * the log.
+   * A forgotten client polling with an expired password, or one sent over
+   * plain HTTP, would otherwise write a log entry on every request. The
+   * throttle is a flood event per password and reason, which uninstall
+   * clears.
+   *
+   * @param int $id
+   *   The application password ID.
+   * @param string $reason
+   *   The refusal reason, one of the FAILURE_* constants.
+   * @param string $level
+   *   A PSR-3 log level.
+   * @param string $message
+   *   The message, with @id for the password ID.
+   * @param array<string, string> $context
+   *   Further placeholders.
    */
-  protected function warnInsecure(ApplicationPasswordInterface $application_password): void {
-    $identifier = 'pw-' . $application_password->id();
-    if (!$this->flood->isAllowed(self::INSECURE_WARNING_EVENT, 1, self::INSECURE_WARNING_INTERVAL, $identifier)) {
+  protected function logOnce(int $id, string $reason, string $level, string $message, array $context = []): void {
+    $identifier = 'pw-' . $id . '-' . $reason;
+    if (!$this->flood->isAllowed(self::LOG_THROTTLE_EVENT, 1, self::LOG_THROTTLE_INTERVAL, $identifier)) {
       return;
     }
-    $this->flood->register(self::INSECURE_WARNING_EVENT, self::INSECURE_WARNING_INTERVAL, $identifier);
-    $this->logger->warning('Application password @id was refused because the request reached Drupal over plain HTTP. If a proxy or CDN handles HTTPS in front of this site, configure the reverse proxy settings in settings.php; the status report shows the address and scheme Drupal sees. Otherwise the password may have crossed the network unencrypted, and should be revoked and replaced. Logged at most once a day for each password.', [
-      '@id' => $application_password->id(),
-    ]);
+    $this->flood->register(self::LOG_THROTTLE_EVENT, self::LOG_THROTTLE_INTERVAL, $identifier);
+    $this->logger->log($level, $message, ['@id' => (string) $id] + $context);
   }
 
   /**
@@ -366,23 +378,30 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
   /**
    * Records a refusal and leaves the request anonymous.
    *
-   * Only refusals of a recognized password are logged; made-up passwords
-   * and flood refusals are not, so an attack cannot flood the log. The
-   * messages carry the password ID and the reason only. (Core's logger still
-   * records the client address and user ID with every entry.)
+   * Every refusal dispatches AUTHENTICATION_FAILED. Only refusals of a
+   * genuine password are logged, at most once a day per password and
+   * reason; made-up passwords, wrong secrets and flood refusals are not, so
+   * neither an attack nor a forgotten client can flood the log. The messages
+   * carry the password ID and the reason only. (Core's logger still records
+   * the client address and user ID with every entry.)
    *
    * @return null
    *   Always NULL, so callers can return it directly.
    */
-  protected function refuse(Request $request, Credentials $credentials, string $reason, ?ApplicationPasswordInterface $application_password): null {
-    if ($application_password !== NULL && $reason !== ApplicationPasswordEvents::FAILURE_INSECURE) {
-      $this->logger->notice('Application password @id refused: @reason.', [
-        '@id' => $application_password->id(),
+  protected function refuse(Request $request, Credentials $credentials, string $reason, ?int $id, string $detail = ''): null {
+    // Refusals of a genuine password are logged, at most once a day for each
+    // reason. A wrong secret is not logged: the log write would make a real
+    // identifier slower to refuse than a made-up one. The plain-HTTP warning
+    // is logged by the caller, with its own advice.
+    $silent = [ApplicationPasswordEvents::FAILURE_INSECURE, ApplicationPasswordEvents::FAILURE_WRONG_SECRET];
+    if ($id !== NULL && !in_array($reason, $silent, TRUE)) {
+      $this->logOnce($id, $reason, LogLevel::NOTICE, 'Application password @id refused: @reason@detail. Further refusals for this reason are not logged for a day.', [
         '@reason' => $reason,
+        '@detail' => $detail === '' ? '' : ' (' . $detail . ')',
       ]);
     }
     $this->eventDispatcher->dispatch(
-      new ApplicationPasswordAuthenticationFailedEvent($reason, $application_password ? (int) $application_password->id() : NULL, $request),
+      new ApplicationPasswordAuthenticationFailedEvent($reason, $id, $request),
       ApplicationPasswordEvents::AUTHENTICATION_FAILED,
     );
     $window = (int) $this->configFactory->get('application_passwords.settings')->get('flood.window');

@@ -91,8 +91,8 @@ final class ApplicationPasswordAddForm extends FormBase {
     if ($for_other) {
       $args = ['%name' => $user->getDisplayName()];
       $message = $config->get('notify_owner') && $user->getEmail()
-        ? $this->t('This password will act as %name, including on its own content and account settings. It gets only the permissions and roles you both have, and loses any you lose later. %name is told by email, and the password is revoked if your account is blocked or deleted.', $args)
-        : $this->t('This password will act as %name, including on its own content and account settings. It gets only the permissions and roles you both have, and loses any you lose later. It is revoked if your account is blocked or deleted.', $args);
+        ? $this->t("This password will act as %name, so it can also read and edit that account's own content, settings and profile, email address included (but never change its password or email address). It gets only the permissions and roles you both have, and loses any you lose later. %name is told by email, and the password is revoked if your account is blocked or deleted.", $args)
+        : $this->t("This password will act as %name, so it can also read and edit that account's own content, settings and profile, email address included (but never change its password or email address). It gets only the permissions and roles you both have, and loses any you lose later. It is revoked if your account is blocked or deleted.", $args);
       $form['for_other'] = [
         '#theme' => 'status_messages',
         '#message_list' => ['warning' => [$message]],

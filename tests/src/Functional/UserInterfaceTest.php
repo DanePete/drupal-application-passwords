@@ -231,7 +231,7 @@ final class UserInterfaceTest extends BrowserTestBase {
     $support = $this->drupalCreateUser(['create application passwords for other accounts', 'access site reports'], 'acme-support');
     $this->drupalLogin($support);
     $this->drupalGet("/user/{$this->owner->id()}/application-passwords/add");
-    $this->assertSession()->pageTextContains('This password will act as acme-owner, including on its own content and account settings.');
+    $this->assertSession()->pageTextContains("This password will act as acme-owner, so it can also read and edit that account's own content, settings and profile, email address included");
     $this->assertSession()->pageTextContains('loses any you lose later');
     $this->assertSession()->pageTextContains('The 1 permission you both have now');
     $this->assertSession()->fieldNotExists('permissions[application_passwords][list][use application passwords]');

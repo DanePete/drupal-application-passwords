@@ -90,6 +90,18 @@ final class ApplicationPasswordsHooks {
   }
 
   /**
+   * Implements hook_ENTITY_TYPE_insert() for user.
+   *
+   * A new account cannot own passwords yet, so any that carry its user ID
+   * were left by an earlier account whose rows were removed behind the
+   * entity API. They are revoked rather than listed on the new account.
+   */
+  #[Hook('user_insert')]
+  public function userInsert(UserInterface $account): void {
+    $this->manager->revokeOrphans((int) $account->id(), (string) $account->uuid());
+  }
+
+  /**
    * Implements hook_ENTITY_TYPE_predelete() for user.
    */
   #[Hook('user_predelete')]

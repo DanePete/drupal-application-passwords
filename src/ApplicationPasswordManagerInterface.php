@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\application_passwords;
 
+use Drupal\application_passwords\Token\Token;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\user\UserInterface;
 
@@ -77,6 +78,26 @@ interface ApplicationPasswordManagerInterface {
   public function findByToken(#[\SensitiveParameter] string $token): ?ApplicationPasswordInterface;
 
   /**
+   * Checks a password against the stored hash of its selector.
+   *
+   * Reads the selector's row directly, without loading the entity, so that a
+   * wrong secret for a real password costs as much time as a made-up one.
+   *
+   * @param \Drupal\application_passwords\Token\Token $token
+   *   The parsed password.
+   *
+   * @return array{id: int|null, genuine: bool}
+   *   The password ID when a password has the selector, otherwise NULL; and
+   *   whether the secret matches.
+   */
+  public function checkToken(Token $token): array;
+
+  /**
+   * Loads an application password by ID.
+   */
+  public function load(int $id): ?ApplicationPasswordInterface;
+
+  /**
    * Finds an application password by its public selector.
    */
   public function findBySelector(string $selector): ?ApplicationPasswordInterface;
@@ -143,6 +164,21 @@ interface ApplicationPasswordManagerInterface {
    *   How many were revoked.
    */
   public function revokeCreatedForOthers(int $creator_uid, string $reason): int;
+
+  /**
+   * Revokes passwords left behind by an earlier account with this user ID.
+   *
+   * When an account's rows were removed behind the entity API, its passwords
+   * were never revoked. A new account that is given the same user ID is
+   * another account: passwords it does not own (by UUID) as owner or as
+   * creator are revoked when it is created. They could never authenticate
+   * anyway, as the UUID is checked on every request; this removes them from
+   * the new account's list.
+   *
+   * @return int
+   *   How many were revoked.
+   */
+  public function revokeOrphans(int $uid, string $uuid): int;
 
   /**
    * Returns the permissions a password for this owner may be limited to.

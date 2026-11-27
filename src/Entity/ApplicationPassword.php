@@ -127,6 +127,22 @@ class ApplicationPassword extends ContentEntityBase implements ApplicationPasswo
       ->setDescription(new TranslatableMarkup('The account that created the password. Empty for passwords created from the command line.'))
       ->setSetting('target_type', 'user');
 
+    // User IDs can be reused when rows are removed behind the entity API (a
+    // direct delete, a migration rolled back and run again). The UUIDs make
+    // sure the owner and creator are still the accounts the password was
+    // made for and by.
+    $fields['owner_uuid'] = BaseFieldDefinition::create('string')
+      ->setLabel(new TranslatableMarkup('Owner UUID'))
+      ->setDescription(new TranslatableMarkup('The UUID of the account the password was made for.'))
+      ->setSetting('max_length', 128)
+      ->setSetting('is_ascii', TRUE);
+
+    $fields['creator_uuid'] = BaseFieldDefinition::create('string')
+      ->setLabel(new TranslatableMarkup('Creator UUID'))
+      ->setDescription(new TranslatableMarkup('The UUID of the account that created the password, if any.'))
+      ->setSetting('max_length', 128)
+      ->setSetting('is_ascii', TRUE);
+
     $fields['allowed_ips'] = BaseFieldDefinition::create('string')
       ->setLabel(new TranslatableMarkup('Allowed IP addresses'))
       ->setDescription(new TranslatableMarkup('IP addresses and CIDR ranges the password may be used from. Empty means any.'))
@@ -156,7 +172,7 @@ class ApplicationPassword extends ContentEntityBase implements ApplicationPasswo
    * {@inheritdoc}
    */
   public function getOwnerAccount(): ?UserInterface {
-    return $this->loadAccount($this->get('uid')->target_id);
+    return $this->loadAccount($this->get('uid')->target_id, $this->get('owner_uuid')->value);
   }
 
   /**
@@ -219,7 +235,7 @@ class ApplicationPassword extends ContentEntityBase implements ApplicationPasswo
    * {@inheritdoc}
    */
   public function getCreator(): ?UserInterface {
-    return $this->loadAccount($this->get('created_by')->target_id);
+    return $this->loadAccount($this->get('created_by')->target_id, $this->get('creator_uuid')->value);
   }
 
   /**
@@ -229,13 +245,16 @@ class ApplicationPassword extends ContentEntityBase implements ApplicationPasswo
    * object it first loaded for as long as this entity is cached, so roles
    * changed and saved since would go unseen. The storage's own cache is reset
    * whenever the account is saved.
+   *
+   * The account must also have the UUID recorded when the password was made:
+   * a reused user ID is another account. A missing UUID fails closed.
    */
-  protected function loadAccount(mixed $id): ?UserInterface {
-    if (!$id) {
+  protected function loadAccount(mixed $id, mixed $uuid): ?UserInterface {
+    if (!$id || !is_string($uuid) || $uuid === '') {
       return NULL;
     }
     $account = $this->entityTypeManager()->getStorage('user')->load($id);
-    return $account instanceof UserInterface ? $account : NULL;
+    return $account instanceof UserInterface && hash_equals($uuid, (string) $account->uuid()) ? $account : NULL;
   }
 
   /**
