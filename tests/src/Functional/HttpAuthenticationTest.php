@@ -183,9 +183,12 @@ final class HttpAuthenticationTest extends BrowserTestBase {
     // refuses the password in turn.
     $response = $this->request('GET', '/user/login', $this->basic($new));
     $this->assertSame(302, $response->getStatusCode());
-    $account_page = parse_url($response->getHeaderLine('Location'), PHP_URL_PATH);
-    $this->assertIsString($account_page);
-    $this->assertSame(403, $this->request('GET', $account_page, $this->basic($new))->getStatusCode());
+    // The redirect is absolute and already carries any base path (drupal.org's
+    // CI serves the site from /web), so it is requested exactly as sent.
+    $account_page = $response->getHeaderLine('Location');
+    $this->assertNotSame('', $account_page);
+    $options = $this->basic($new) + [RequestOptions::HTTP_ERRORS => FALSE, RequestOptions::ALLOW_REDIRECTS => FALSE];
+    $this->assertSame(403, $this->getHttpClient()->request('GET', $account_page, $options)->getStatusCode(), $account_page);
 
     // The login form does not take it as a password.
     $this->drupalGet('/user/login');
