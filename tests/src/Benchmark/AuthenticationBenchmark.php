@@ -72,7 +72,7 @@ final class AuthenticationBenchmark extends ApplicationPasswordsKernelTestBase {
 
     // Scale: 100,000 more passwords across 10,000 accounts.
     $this->bulkInsert(100000, (int) $owner->id());
-    $count = (int) $this->container->get('database')->select('application_password')->countQuery()->execute()->fetchField();
+    $count = (int) $this->container->get('database')->select('application_password')->countQuery()->execute()?->fetchField();
     $results["authenticate(), warm caches, $count passwords"] = $this->time(fn () => $this->authenticate($this->apiRequest($token, 'acme-bench')));
 
     $storage = $this->container->get('entity_type.manager')->getStorage('application_password');

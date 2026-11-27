@@ -46,7 +46,8 @@ final class RevealTest extends WebDriverTestBase {
   public function testCopy(): void {
     $button = $this->assertSession()->waitForElementVisible('css', '[data-application-passwords-copy]');
     $this->assertNotNull($button, 'JavaScript reveals the copy button.');
-    $token = (string) $this->assertSession()->elementExists('css', '[data-application-passwords-value]')->getValue();
+    $token = $this->assertSession()->elementExists('css', '[data-application-passwords-value]')->getValue();
+    $this->assertIsString($token);
     $this->assertNotNull(Token::parse($token));
 
     $this->getSession()->executeScript(<<<'JS'

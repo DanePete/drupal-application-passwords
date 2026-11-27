@@ -9,8 +9,36 @@
  * shell outside the scroller, so it does not scroll away with the content,
  * and a ResizeObserver remeasures when the box first gets a width (inside a
  * collapsed element it measures zero) or the window changes.
+ *
+ * Some admin themes put every table in a scroll box of their own (Default
+ * Admin does), inside the module's. The cue follows whichever box really
+ * scrolls, or it would never show there.
  */
 ((Drupal, once) => {
+  /**
+   * Finds the box that scrolls the table sideways.
+   *
+   * @param {HTMLElement} scroller
+   *   The module's own scroller.
+   *
+   * @return {HTMLElement}
+   *   A theme's scroll box between the scroller and its table, if there is
+   *   one, else the scroller itself.
+   */
+  function scrollBox(scroller) {
+    // A hidden table is a theme's sticky header copy, not the content.
+    const table = scroller.querySelector('table:not([hidden])');
+    let box = table ? table.parentElement : null;
+    while (box && box !== scroller) {
+      const { overflowX } = getComputedStyle(box);
+      if (overflowX === 'auto' || overflowX === 'scroll') {
+        return box;
+      }
+      box = box.parentElement;
+    }
+    return scroller;
+  }
+
   /**
    * Wraps a scroller in a shell holding the cue, and keeps the cue current.
    *
@@ -32,17 +60,16 @@
     hint.hidden = true;
     shell.appendChild(hint);
 
+    const box = scrollBox(scroller);
     const update = () => {
       // In right-to-left documents scrollLeft runs from 0 to negative.
       const remaining =
-        scroller.scrollWidth -
-        scroller.clientWidth -
-        Math.abs(scroller.scrollLeft);
+        box.scrollWidth - box.clientWidth - Math.abs(box.scrollLeft);
       hint.hidden = remaining <= 2;
     };
-    scroller.addEventListener('scroll', update, { passive: true });
+    box.addEventListener('scroll', update, { passive: true });
     if (window.ResizeObserver) {
-      new ResizeObserver(update).observe(scroller);
+      new ResizeObserver(update).observe(box);
     } else {
       window.addEventListener('resize', update);
     }

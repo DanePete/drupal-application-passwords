@@ -156,7 +156,7 @@ final class ApplicationPasswordsHooks {
     $message['subject'] = $this->t('An application password was created for your account on @site', ['@site' => $site], $options);
     $args = [
       '@creator' => $creator instanceof AccountInterface ? $creator->getDisplayName() : '',
-      '@label' => $password->label(),
+      '@label' => (string) $password->label(),
       '@site' => $site,
     ];
     $message['body'][] = $creator instanceof AccountInterface

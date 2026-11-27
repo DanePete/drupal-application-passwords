@@ -71,7 +71,7 @@ final class ApplicationPasswordRevokeAllForm extends ConfirmFormBase {
     return $this->formatPlural($count,
       'Revoke the application password of %name?',
       'Revoke all @count application passwords of %name?',
-      ['%name' => $this->user?->getDisplayName()]);
+      ['%name' => (string) $this->user?->getDisplayName()]);
   }
 
   /**

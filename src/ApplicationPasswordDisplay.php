@@ -266,7 +266,7 @@ class ApplicationPasswordDisplay {
       '#type' => 'operations',
       '#links' => [
         'revoke' => [
-          'title' => $this->t('Revoke <span class="visually-hidden">@label</span>', ['@label' => $password->label()]),
+          'title' => $this->t('Revoke <span class="visually-hidden">@label</span>', ['@label' => (string) $password->label()]),
           'url' => $url,
         ],
       ],

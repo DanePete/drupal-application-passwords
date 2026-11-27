@@ -21,6 +21,7 @@ use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\Core\Session\UserSession;
 use Drupal\user\Entity\Role;
 use Drupal\user\Entity\User;
+use Drupal\user\Plugin\views\access\Role as ViewsRoleAccess;
 use Drupal\user\RoleInterface;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -147,6 +148,7 @@ final class PermissionScopeTest extends ApplicationPasswordsKernelTestBase {
    */
   public function testRoleChecksSeeNarrowedRoles(): void {
     $views_role = $this->container->get('plugin.manager.views.access')->createInstance('role');
+    assert($views_role instanceof ViewsRoleAccess);
     $views_role->options['role'] = ['editor' => 'editor'];
     $module_handler = $this->container->get('module_handler');
     $grants = static fn (AccountInterface $account): array => $module_handler->invokeAll('node_grants', [
@@ -396,7 +398,7 @@ final class PermissionScopeTest extends ApplicationPasswordsKernelTestBase {
     // And the password still gets its own entry, not theirs.
     $this->authenticate($this->apiRequest($token, 'acme-editor'));
     $hit = $cache->get(['acme_report'], $by_roles);
-    $this->assertIsObject($hit);
+    $this->assertInstanceOf(\stdClass::class, $hit);
     $this->assertSame('built with access site reports', $hit->data);
 
     // A single-role check is kept apart the same way, as is "is super user".

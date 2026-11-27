@@ -37,7 +37,7 @@ class ApplicationPasswordRevokeForm extends ContentEntityDeleteForm {
    * {@inheritdoc}
    */
   public function getQuestion(): TranslatableMarkup {
-    return $this->t('Revoke the application password %label?', ['%label' => $this->getEntity()->label()]);
+    return $this->t('Revoke the application password %label?', ['%label' => (string) $this->getEntity()->label()]);
   }
 
   /**
@@ -82,7 +82,7 @@ class ApplicationPasswordRevokeForm extends ContentEntityDeleteForm {
       ? ApplicationPasswordEvents::REASON_OWNER
       : ApplicationPasswordEvents::REASON_ADMINISTRATOR;
     $this->manager->revoke($password, $reason);
-    $this->messenger()->addStatus($this->t('The application password %label has been revoked.', ['%label' => $password->label()]));
+    $this->messenger()->addStatus($this->t('Revoked the application password %label.', ['%label' => (string) $password->label()]));
     $form_state->setRedirectUrl($this->getRedirectUrl());
   }
 

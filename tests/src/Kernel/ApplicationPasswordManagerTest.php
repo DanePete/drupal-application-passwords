@@ -47,7 +47,7 @@ final class ApplicationPasswordManagerTest extends ApplicationPasswordsKernelTes
       'application_password__allowed_ips',
     ];
     foreach ($tables as $table) {
-      foreach ($database->select($table, 't')->fields('t')->execute()->fetchAll(FetchAs::Associative) as $row) {
+      foreach ($database->select($table, 't')->fields('t')->execute()?->fetchAll(FetchAs::Associative) ?? [] as $row) {
         $this->assertStringNotContainsString($secret, serialize($row), "No plain text in $table.");
       }
     }
@@ -68,7 +68,7 @@ final class ApplicationPasswordManagerTest extends ApplicationPasswordsKernelTes
       'allowed_ips' => ['203.0.113.0/24', '2001:db8::/32'],
     ], '  Northwind MCP  ')->applicationPassword;
 
-    $entity = $this->container->get('entity_type.manager')->getStorage('application_password')->loadUnchanged($entity->id());
+    $entity = $this->container->get('entity_type.manager')->getStorage('application_password')->loadUnchanged((int) $entity->id());
     $this->assertInstanceOf(ApplicationPasswordInterface::class, $entity);
     $this->assertSame('Northwind MCP', $entity->label());
     $this->assertSame(['jsonapi', 'mcp'], $entity->getRouteGroups());
@@ -173,7 +173,7 @@ final class ApplicationPasswordManagerTest extends ApplicationPasswordsKernelTes
     $time = $this->container->get('datetime.time');
 
     $reload = static function (int|string|null $id) use ($storage): ApplicationPasswordInterface {
-      $entity = $storage->load($id);
+      $entity = $storage->load((int) $id);
       assert($entity instanceof ApplicationPasswordInterface);
       return $entity;
     };

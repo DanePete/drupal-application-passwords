@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\application_passwords\Functional;
 
+use Drupal\application_passwords\ApplicationPasswordInterface;
 use Drupal\application_passwords\ApplicationPasswordManagerInterface;
 use Drupal\application_passwords\Token\Token;
 use Drupal\Core\Test\AssertMailTrait;
@@ -67,11 +68,11 @@ final class DrushCommandsTest extends BrowserTestBase {
     $this->assertIsArray($rows);
     $this->assertCount(2, $rows);
     $this->assertStringNotContainsString(substr($token, 16), $this->getOutputRaw(), 'Lists never show secrets.');
-    $this->assertSame('Deploy pipeline', $rows[$password->id()]['label']);
-    $this->assertSame('active', $rows[$password->id()]['status']);
-    $this->assertSame('jsonapi,mcp', $rows[$password->id()]['route_groups']);
-    $this->assertSame('command line', $rows[$password->id()]['created_by']);
-    $this->assertSame('authenticated', $rows[$password->id()]['roles'], 'Limited to permissions: role checks see only "authenticated".');
+    $this->assertSame('Deploy pipeline', $rows[(int) $password->id()]['label']);
+    $this->assertSame('active', $rows[(int) $password->id()]['status']);
+    $this->assertSame('jsonapi,mcp', $rows[(int) $password->id()]['route_groups']);
+    $this->assertSame('command line', $rows[(int) $password->id()]['created_by']);
+    $this->assertSame('authenticated', $rows[(int) $password->id()]['roles'], 'Limited to permissions: role checks see only "authenticated".');
 
     // The command line notifies the account, unless told not to.
     $this->assertCount(2, $this->getMails(['id' => 'application_passwords_created_for_you']));
@@ -79,7 +80,9 @@ final class DrushCommandsTest extends BrowserTestBase {
     $this->drush('ap-create', ['acme-ci', 'With role'], ['roles' => $role, 'skip-notify' => NULL]);
     $this->assertCount(2, $this->getMails(['id' => 'application_passwords_created_for_you']));
     $passwords = $this->manager()->loadForUser((int) $owner->id());
-    $this->assertSame([$role], reset($passwords)->getScopedRoles());
+    $with_role = reset($passwords);
+    $this->assertInstanceOf(ApplicationPasswordInterface::class, $with_role);
+    $this->assertSame([$role], $with_role->getScopedRoles());
 
     // Revoke by identifier, as found in a log.
     $this->drush('ap-revoke', [$password->getDisplayIdentifier()]);

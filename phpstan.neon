@@ -1,7 +1,7 @@
-# Level 6 with phpstan-drupal and the deprecation rules (loaded by the
+# Level 8 with phpstan-drupal and the deprecation rules (loaded by the
 # extension installer in CI and in the testbed), and no baseline.
 parameters:
-  level: 6
+  level: 8
   fileExtensions:
     - php
     - module
@@ -17,3 +17,14 @@ parameters:
     -
       identifier: nonAbstractTestClass.NameNoSuffixTest
       path: tests/src/Benchmark/AuthenticationBenchmark.php
+    # Drupal 12 declares KernelTestBase::$container as ?ContainerBuilder,
+    # because register() fills it in before setUp(); it is never NULL while
+    # a test method runs. Drupal 11 leaves the property untyped, so this
+    # matches only on 12.
+    -
+      identifier: method.nonObject
+      message: '#^Cannot call method \w+\(\) on Drupal\\Core\\DependencyInjection\\ContainerBuilder\|null\.$#'
+      paths:
+        - tests/src/Kernel/*
+        - tests/src/Benchmark/*
+      reportUnmatched: false

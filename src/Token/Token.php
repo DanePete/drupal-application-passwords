@@ -23,9 +23,10 @@ use Random\Randomizer;
  *   such a secret is as unbreakable as bcrypt, while bcrypt at PHP 8.4's
  *   default cost would add about 215 ms of CPU to every API request.
  *   WordPress 6.8 made the same change (wp_fast_hash) for the same reason.
- * - The fixed prefix and the CRC32 checksum let secret scanners find leaked
- *   passwords with almost no false positives, and let the server discard
- *   typos and junk without a database query. A normal account password will
+ * - The fixed prefix and the CRC32 checksum are there for secret scanners:
+ *   once the format is registered with one, it can find leaked passwords
+ *   with almost no false positives. They also let the server discard typos
+ *   and junk without a database query. A normal account password will
  *   practically never match the format, which is how this provider and core's
  *   basic_auth share the same Authorization header.
  */

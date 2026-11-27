@@ -112,7 +112,7 @@ final class SettingsForm extends ConfigFormBase {
       '#config_target' => "$config_name:allow_insecure",
     ];
 
-    $form['acceptance']['route_groups'] = [
+    $table = [
       '#type' => 'table',
       '#caption' => $this->t('Route groups'),
       '#header' => [
@@ -135,7 +135,7 @@ final class SettingsForm extends ConfigFormBase {
     $delta = 0;
     foreach ($rows as $id => $group) {
       $position = $delta + 1;
-      $form['acceptance']['route_groups'][$delta] = [
+      $table[$delta] = [
         'id' => [
           '#type' => 'textfield',
           '#title' => $this->t('ID of route group @n', ['@n' => $position]),
@@ -177,6 +177,7 @@ final class SettingsForm extends ConfigFormBase {
       ];
       $delta++;
     }
+    $form['acceptance']['route_groups'] = $table;
 
     $form['limits'] = [
       '#type' => 'details',

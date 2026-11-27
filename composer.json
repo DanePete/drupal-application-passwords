@@ -14,7 +14,7 @@
     "homepage": "https://www.drupal.org/project/application_passwords",
     "authors": [
         {
-            "name": "Dane Petersen (deadnorth)",
+            "name": "Dane Petersen",
             "homepage": "https://www.drupal.org/u/deadnorth",
             "role": "Maintainer"
         }
@@ -26,9 +26,6 @@
     "require": {
         "php": ">=8.3",
         "drupal/core": "^11.3 || ^12"
-    },
-    "require-dev": {
-        "drush/drush": "^13 || ^14"
     },
     "suggest": {
         "drush/drush": "Create, list and revoke application passwords from deploy scripts (Drush 13 or later).",

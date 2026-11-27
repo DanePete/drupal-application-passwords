@@ -47,7 +47,10 @@ core since 5.6, with the parts WordPress leaves out:
 - Drupal 11.3 or later, or Drupal 12.
 - PHP 8.3 or later.
 - No other modules. It works alongside core's HTTP Basic Authentication
-  (`basic_auth`), JSON:API, RESTful Web Services, GraphQL and MCP Server.
+  (`basic_auth`), JSON:API and RESTful Web Services, which the tests
+  install and call. Route groups for GraphQL and MCP Server are provided,
+  built from those modules' route names and authentication options; neither
+  module was installed in the tests.
 - Drush 13 or later for the Drush commands (optional).
 
 ## Installation
@@ -64,7 +67,9 @@ drush en application_passwords
 Then grant **Use application passwords** to the roles that need API access.
 The site must be served over HTTPS (see Configuration).
 
-The permissions:
+## Configuration
+
+### Permissions
 
 | Permission | Restricted | Allows |
 |---|---|---|
@@ -73,7 +78,7 @@ The permissions:
 | View and revoke any application password | Yes | The overview of every password, and revoking any of them. Suits support staff responding to a leak. |
 | Administer application passwords | Yes | The settings page only. |
 
-## Configuration
+### Settings
 
 Go to **Configuration » People » Application passwords**
 (`/admin/config/people/application-passwords`). You need the **Administer
@@ -165,7 +170,9 @@ curl -H 'Authorization: Bearer dap_…' https://example.test/jsonapi/node/articl
 ```
 
 For an MCP client that takes a static header, create a password limited to
-the MCP route group and give it to the client. In Claude Code:
+the MCP route group and give it to the client. (The MCP route group follows
+MCP Server's route name and authentication options; MCP Server was not
+installed in the tests.) In Claude Code:
 
 ```
 claude mcp add --transport http drupal https://example.test/mcp \
@@ -240,12 +247,16 @@ follows GitHub's token formats.
   default cost of 12 measured 215 ms of CPU per check in the testbed, a cost
   every API request would pay. WordPress 6.8 made the same change for its
   application passwords (`wp_fast_hash()`, BLAKE2b).
-- **The prefix and checksum** let secret scanners (GitHub secret scanning,
-  gitleaks, trufflehog) spot leaked passwords with almost no false positives.
-  They also let the server discard typos and junk without a database query.
-  An ordinary account password practically never matches the format, and
-  that is how this provider and `basic_auth` share one `Authorization`
-  header.
+- **The prefix and checksum** are designed to be registered with
+  secret-scanning services, as GitHub's own token formats are: together they
+  let a scanner match a leaked password with almost no false positives. No
+  scanner knows the `dap_` format yet. Until one does, add it as a custom
+  pattern (`dap_[0-9A-Za-z]{50}`) where your scanner supports one, such as
+  gitleaks, trufflehog or GitHub secret scanning's custom patterns. The
+  prefix and checksum also let the server discard typos and junk without a
+  database query. An ordinary account password practically never matches
+  the format, and that is how this provider and `basic_auth` share one
+  `Authorization` header.
 
 The plain text exists only in the response that shows it. The add form
 rebuilds in place rather than redirecting, and form caching is disabled
@@ -321,8 +332,9 @@ group accepts them. Otherwise a route accepts application passwords when:
 - its `_auth` option lists `application_passwords`;
 - or it lists `basic_auth` and that setting is on.
 
-JSON:API and GraphQL list every provider, so they accept passwords out of
-the box unless their group is set to "never". REST resources, and Views REST
+JSON:API lists every provider, so it accepts passwords out of the box unless
+its group is set to "never". GraphQL's routes do the same according to its
+source; GraphQL was not installed in the tests. REST resources, and Views REST
 exports, follow their own authentication settings. With "accept only on
 routes in a route group" on, routes in no group refuse passwords.
 
@@ -618,8 +630,11 @@ an application password.
 
 **Which databases are supported?**
 Every database Drupal core supports. The module uses only the entity and
-database APIs. Its CI runs the tests on MySQL, PostgreSQL and SQLite, and the
-maintainer also runs them on MariaDB.
+database APIs. Before release, every test suite was run on Drupal 11.4 with
+SQLite and with MariaDB, and on Drupal 12.0.0-beta2 with SQLite. The
+project's `.gitlab-ci.yml` sets drupal.org's CI to run them on its default
+MySQL-family database, on PostgreSQL and on SQLite, and on the next major
+and previous minor versions of Drupal.
 
 ## Maintainers
 

@@ -423,7 +423,8 @@ final class HttpAuthenticationTest extends BrowserTestBase {
    * Returns a fresh copy of the owner.
    */
   protected function reloadOwner(): UserInterface {
-    $owner = \Drupal::entityTypeManager()->getStorage('user')->loadUnchanged($this->owner->id());
+    $owner = \Drupal::entityTypeManager()->getStorage('user')->loadUnchanged((int) $this->owner->id());
+    $this->assertInstanceOf(UserInterface::class, $owner);
     return $owner;
   }
 

@@ -163,7 +163,7 @@ final class ApplicationPasswordsCommands extends DrushCommands {
     foreach (array_chunk($query->execute(), 100) as $chunk) {
       foreach ($storage->loadMultiple($chunk) as $password) {
         assert($password instanceof ApplicationPasswordInterface);
-        $rows[$password->id()] = [
+        $rows[(int) $password->id()] = [
           'id' => (int) $password->id(),
           'identifier' => $password->getDisplayIdentifier(),
           'label' => (string) $password->label(),
@@ -224,7 +224,7 @@ final class ApplicationPasswordsCommands extends DrushCommands {
 
     $items = $this->csv($passwords);
     if ($items === []) {
-      throw new \InvalidArgumentException('Name the passwords to revoke, or use --user to revoke all of an account\'s.');
+      throw new \InvalidArgumentException(dt('Name the passwords to revoke, or use --user to revoke all of an account\'s.'));
     }
     $storage = $this->entityTypeManager->getStorage('application_password');
     $missing = [];
@@ -266,7 +266,7 @@ final class ApplicationPasswordsCommands extends DrushCommands {
       $account = reset($matches) ?: NULL;
     }
     if (!$account instanceof UserInterface || $account->isAnonymous()) {
-      throw new \InvalidArgumentException(sprintf('No account matches "%s".', $identifier));
+      throw new \InvalidArgumentException(dt('No account matches "@identifier".', ['@identifier' => $identifier]));
     }
     return $account;
   }
@@ -293,9 +293,9 @@ final class ApplicationPasswordsCommands extends DrushCommands {
       if ($end_of_day !== NULL) {
         return $end_of_day;
       }
-      throw new \InvalidArgumentException(sprintf('"%s" is not a valid date.', $value));
+      throw new \InvalidArgumentException(dt('"@date" is not a valid date.', ['@date' => $value]));
     }
-    throw new \InvalidArgumentException(sprintf('Cannot read the expiry "%s". Use a duration such as 90d, a date such as 2027-01-31, or "never".', $value));
+    throw new \InvalidArgumentException(dt('Cannot read the expiry "@expires". Use a duration such as 90d, a date such as 2027-01-31, or "never".', ['@expires' => $value]));
   }
 
   /**

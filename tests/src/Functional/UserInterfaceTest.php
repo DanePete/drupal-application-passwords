@@ -178,7 +178,7 @@ final class UserInterfaceTest extends BrowserTestBase {
     $tables = $database->schema()->findTables('%');
     $this->assertNotEmpty($tables);
     foreach ($tables as $table) {
-      foreach ($database->select($table, 't')->fields('t')->execute() as $row) {
+      foreach ($database->select($table, 't')->fields('t')->execute() ?? [] as $row) {
         $this->assertStringNotContainsString($secret, serialize((array) $row), "The secret is in $table.");
       }
     }
@@ -240,6 +240,7 @@ final class UserInterfaceTest extends BrowserTestBase {
 
     $passwords = $this->manager()->loadForUser((int) $this->owner->id());
     $password = reset($passwords);
+    $this->assertInstanceOf(ApplicationPasswordInterface::class, $password);
     $this->assertSame(['access site reports'], $password->getScopedPermissions());
     $this->assertSame((int) $support->id(), $password->getCreatorId());
 
@@ -316,7 +317,7 @@ final class UserInterfaceTest extends BrowserTestBase {
     $this->assertSession()->pageTextContains('Revoke the application password Acme first?');
     $this->assertSession()->pageTextContains('Anything using it stops working on its next request.');
     $this->submitForm([], 'Revoke');
-    $this->assertSession()->pageTextContains('The application password Acme first has been revoked.');
+    $this->assertSession()->pageTextContains('Revoked the application password Acme first.');
     $this->assertSession()->elementNotExists('css', 'tr[data-application-password-id="' . $first->id() . '"]');
     $this->assertSame(2, $this->manager()->countForUser((int) $this->owner->id()));
 
@@ -385,7 +386,7 @@ final class UserInterfaceTest extends BrowserTestBase {
       if (!$database->schema()->tableExists($table)) {
         continue;
       }
-      foreach ($database->select($table, 't')->fields('t')->execute() as $row) {
+      foreach ($database->select($table, 't')->fields('t')->execute() ?? [] as $row) {
         $this->assertStringNotContainsString($secret, serialize((array) $row), "The secret is in $table.");
       }
     }
@@ -408,7 +409,7 @@ final class UserInterfaceTest extends BrowserTestBase {
     $this->clickLink('Reset');
     $this->getSession()->getPage()->find('css', 'tr[data-application-password-id="' . $leaked->applicationPassword->id() . '"]')?->clickLink('Revoke Acme deploy');
     $this->submitForm([], 'Revoke');
-    $this->assertSession()->pageTextContains('The application password Acme deploy has been revoked.');
+    $this->assertSession()->pageTextContains('Revoked the application password Acme deploy.');
     $this->assertSame(0, $this->manager()->countForUser((int) $this->owner->id()));
   }
 

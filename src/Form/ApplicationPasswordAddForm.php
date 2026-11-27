@@ -341,7 +341,7 @@ final class ApplicationPasswordAddForm extends FormBase {
 
     $form['notice'] = [
       '#theme' => 'status_messages',
-      '#message_list' => ['status' => [$this->t('Copy the application password %label now. It is not stored anywhere and will not be shown again.', ['%label' => $entity->label()])]],
+      '#message_list' => ['status' => [$this->t('Copy the application password %label now. It is not stored anywhere and will not be shown again.', ['%label' => (string) $entity->label()])]],
       '#status_headings' => ['status' => $this->t('Status message')],
     ];
     $form['value'] = [

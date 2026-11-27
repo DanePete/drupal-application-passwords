@@ -9,6 +9,7 @@ use Drupal\application_passwords\Event\ApplicationPasswordRevokedEvent;
 use Drupal\application_passwords\Hook\ApplicationPasswordsHooks;
 use Drupal\application_passwords\Password\RehashTrackingPassword;
 use Drupal\user\Entity\User;
+use Drupal\user\UserAuthenticationInterface;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -87,7 +88,7 @@ final class AccountLifecycleTest extends ApplicationPasswordsKernelTestBase {
     $this->assertTrue($this->container->get('password')->needsRehash($old_hash));
 
     $owner = $this->reloadUser($owner);
-    $this->assertTrue($this->container->get('user.auth')->authenticateAccount($owner, 'acme-passphrase'));
+    $this->assertTrue($this->userAuth()->authenticateAccount($owner, 'acme-passphrase'));
     $this->assertNotSame($old_hash, $this->reloadUser($owner)->getPassword(), 'Core rehashed the password.');
     $this->assertSame(1, $this->manager->countForUser((int) $owner->id()), 'The rehash revoked nothing.');
     $this->assertSame([], $this->reasons);
@@ -104,7 +105,7 @@ final class AccountLifecycleTest extends ApplicationPasswordsKernelTestBase {
     $this->createPassword($owner);
 
     $owner = $this->reloadUser($owner);
-    $this->assertTrue($this->container->get('user.auth')->authenticateAccount($owner, 'acme-passphrase'));
+    $this->assertTrue($this->userAuth()->authenticateAccount($owner, 'acme-passphrase'));
     $owner = $this->reloadUser($owner);
     $owner->setPassword('a different passphrase')->save();
     $this->assertSame(0, $this->manager->countForUser((int) $owner->id()));
@@ -158,9 +159,9 @@ final class AccountLifecycleTest extends ApplicationPasswordsKernelTestBase {
       }
       $storage = $this->container->get('entity_type.manager')->getStorage('application_password');
       $storage->resetCache();
-      $this->assertNull($storage->load($made->id()), "Revoked when the creator is {$action}ed.");
+      $this->assertNull($storage->load((int) $made->id()), "Revoked when the creator is {$action}ed.");
       $this->assertContains(ApplicationPasswordEvents::REASON_CREATOR_REMOVED, $this->reasons);
-      $this->assertNotNull($storage->load($mine->id()), "The owner's own password survives.");
+      $this->assertNotNull($storage->load((int) $mine->id()), "The owner's own password survives.");
     }
   }
 
@@ -208,13 +209,13 @@ final class AccountLifecycleTest extends ApplicationPasswordsKernelTestBase {
       'use application passwords',
     ]);
     $storage->resetCache();
-    $this->assertNull($storage->load($for_holder->applicationPassword->id()), 'Revoked when the creator ID was reused.');
-    $this->assertNotNull($storage->load($holders_own->applicationPassword->id()));
+    $this->assertNull($storage->load((int) $for_holder->applicationPassword->id()), 'Revoked when the creator ID was reused.');
+    $this->assertNotNull($storage->load((int) $holders_own->applicationPassword->id()));
     $holder_id = (int) $holder->id();
     $this->removeBehindEntityApi($holder_id);
     $this->recreateWithId($holder_id, 'acme-other', ['access content', 'use application passwords']);
     $storage->resetCache();
-    $this->assertNull($storage->load($holders_own->applicationPassword->id()), 'Revoked when the owner ID was reused.');
+    $this->assertNull($storage->load((int) $holders_own->applicationPassword->id()), 'Revoked when the owner ID was reused.');
     $this->assertSame([], $this->manager->loadForUser($holder_id), 'Nothing is listed on the new account.');
   }
 
@@ -264,10 +265,23 @@ final class AccountLifecycleTest extends ApplicationPasswordsKernelTestBase {
   }
 
   /**
+   * Returns core's user authentication service.
+   *
+   * Typed by hand: PHPStan's service map on Drupal 11 includes a core test
+   * decorator that lacks authenticateAccount(), and on Drupal 12 it does not,
+   * so an instanceof check is needed on one and always true on the other.
+   */
+  protected function userAuth(): UserAuthenticationInterface {
+    /** @var \Drupal\user\UserAuthenticationInterface $auth */
+    $auth = $this->container->get('user.auth');
+    return $auth;
+  }
+
+  /**
    * Reloads an account from storage.
    */
   protected function reloadUser(UserInterface $user): UserInterface {
-    $reloaded = $this->container->get('entity_type.manager')->getStorage('user')->loadUnchanged($user->id());
+    $reloaded = $this->container->get('entity_type.manager')->getStorage('user')->loadUnchanged((int) $user->id());
     $this->assertInstanceOf(UserInterface::class, $reloaded);
     return $reloaded;
   }

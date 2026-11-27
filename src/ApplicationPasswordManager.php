@@ -223,7 +223,7 @@ class ApplicationPasswordManager implements ApplicationPasswordManagerInterface 
       ->condition('selector', $token->selector)
       ->range(0, 1)
       ->execute()
-      ->fetchAssoc();
+      ?->fetchAssoc();
     // Guard against a case-insensitive collation on an unusual database.
     if (!$row || !hash_equals((string) $row['selector'], $token->selector)) {
       return ['id' => NULL, 'genuine' => FALSE];
@@ -312,7 +312,7 @@ class ApplicationPasswordManager implements ApplicationPasswordManagerInterface 
       ])
       ->condition('id', $application_password->id())
       ->execute();
-    $this->getStorage()->resetCache([$application_password->id()]);
+    $this->getStorage()->resetCache([(int) $application_password->id()]);
     $this->cacheTagsInvalidator->invalidateTags($application_password->getCacheTagsToInvalidate());
   }
 
