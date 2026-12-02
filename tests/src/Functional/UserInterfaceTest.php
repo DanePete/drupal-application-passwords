@@ -83,6 +83,9 @@ final class UserInterfaceTest extends BrowserTestBase {
       $this->drupalGet($path);
       $this->assertSession()->statusCodeEquals(403);
     }
+    // The introspection endpoint answers only to an application password.
+    $this->drupalGet('/application-passwords/introspect');
+    $this->assertSession()->statusCodeEquals(403);
 
     foreach ([$plain, $other] as $account) {
       $this->drupalLogin($account);
@@ -129,7 +132,16 @@ final class UserInterfaceTest extends BrowserTestBase {
       }
     }
 
+    // The button to revoke everything is shown only to those who may use
+    // it: creating for others lets someone see the list, not empty it.
+    $this->drupalLogin($this->drupalCreateUser(['create application passwords for other accounts']));
+    $this->drupalGet($list);
+    $this->assertSession()->pageTextContains('Acme sync');
+    $this->assertSession()->linkNotExists('Revoke the application password');
+
     $this->drupalLogin($this->admin);
+    $this->drupalGet($list);
+    $this->assertSession()->linkExists('Revoke the application password');
     // A password under the wrong account, unknown and malformed accounts.
     $this->drupalGet("/user/{$other->id()}/application-passwords/{$password->id()}/revoke");
     $this->assertSession()->statusCodeEquals(403);
@@ -161,6 +173,7 @@ final class UserInterfaceTest extends BrowserTestBase {
     $token = (string) $input->getAttribute('value');
     $this->assertNotNull(Token::parse($token));
     $this->assertSame('readonly', $input->getAttribute('readonly'));
+    $this->assertSession()->pageTextContains('Use it with the user name acme-owner, or on its own as a bearer token.');
     // Not inside a form, so Enter cannot submit and create another.
     $this->assertSession()->elementNotExists('css', 'form input[data-application-passwords-value]');
     $this->assertSession()->elementAttributeContains('css', '[data-application-passwords-copy]', 'hidden', 'hidden');
@@ -189,6 +202,15 @@ final class UserInterfaceTest extends BrowserTestBase {
     $this->assertSession()->pageTextContains($password->getDisplayIdentifier());
     $this->assertSession()->pageTextNotContains($secret);
     $this->assertSession()->pageTextContains('Never used');
+
+    // With bearer tokens turned off, the new password is not described as
+    // one: sent that way it would be ignored.
+    $this->config('application_passwords.settings')->set('accept_bearer', FALSE)->save();
+    $this->clickLink('Add application password');
+    $this->submitForm(['label' => 'Acme desktop', 'expiration' => '30'], 'Create application password');
+    $this->assertSession()->pageTextContains('Application password created');
+    $this->assertSession()->pageTextContains('Use it with the user name acme-owner.');
+    $this->assertSession()->pageTextNotContains('bearer token');
   }
 
   /**
@@ -222,6 +244,18 @@ final class UserInterfaceTest extends BrowserTestBase {
     $this->assertSession()->pageTextContains('APIs: JSON:API, MCP');
     $this->assertSession()->pageTextContains('1 permission: View site reports');
     $this->assertSession()->pageTextContains('Only from 203.0.113.0/24, 2001:db8::/32');
+
+    // A password limited to roles has those roles' permissions, which the
+    // summary must not call all of the owner's.
+    $role = $this->owner->getRoles(TRUE)[0];
+    $by_role = $this->manager()->create($this->owner, 'Acme by role', ['roles' => [$role]])->applicationPassword;
+    $unlimited = $this->manager()->create($this->owner, 'Acme unlimited')->applicationPassword;
+    $this->drupalGet("/user/{$this->owner->id()}/application-passwords");
+    $row = 'tr[data-application-password-id="' . $by_role->id() . '"]';
+    $this->assertSession()->elementTextContains('css', $row, 'All permissions of those roles');
+    $this->assertSession()->elementTextNotContains('css', $row, "All of the owner's permissions");
+    $row = 'tr[data-application-password-id="' . $unlimited->id() . '"]';
+    $this->assertSession()->elementTextContains('css', $row, "All of the owner's permissions");
   }
 
   /**
@@ -285,6 +319,13 @@ final class UserInterfaceTest extends BrowserTestBase {
       $this->assertSession()->statusCodeEquals(200);
       $this->assertSession()->pageTextContains("$bad is not a valid date.");
     }
+
+    // A real date past what the database can store (19 January 2038 on
+    // MySQL, MariaDB and PostgreSQL) gets a message, not a database error.
+    $this->submitForm(['label' => 'Far future', 'expiration' => 'custom', 'expiration_date' => '2040-01-01'], 'Create application password');
+    $this->assertSession()->statusCodeEquals(200);
+    $this->assertSession()->pageTextContains('The expiry is too far in the future');
+    $this->assertSession()->pageTextNotContains('Application password created');
 
     $this->assertSame(1, $this->manager()->countForUser((int) $this->owner->id()));
 

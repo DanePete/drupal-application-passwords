@@ -172,6 +172,31 @@ final class RoutePolicyTest extends UnitTestCase {
   }
 
   /**
+   * Only groups with a route that accepts passwords count as accepting.
+   */
+  public function testAcceptingGroups(): void {
+    $routes = [
+      'jsonapi.node--article.collection' => $this->route(['application_passwords', 'cookie']),
+      'rest.entity.node.GET' => $this->route(['cookie']),
+      'custom.api' => $this->route(['application_passwords']),
+      RoutePolicy::INTROSPECT_ROUTE => $this->route(['application_passwords']),
+    ];
+    // REST has a route, but it takes cookies only; MCP has no route at all.
+    $this->assertSame(['jsonapi'], $this->policy()->getAcceptingGroups($routes));
+
+    $routes['rest.entity.node.GET'] = $this->route(['basic_auth']);
+    $routes['mcp_server.handle'] = $this->route(['cookie']);
+    $this->assertSame(['jsonapi', 'rest', 'mcp'], $this->policy()->getAcceptingGroups($routes), 'In configured order.');
+
+    $groups = [
+      'jsonapi' => ['label' => 'JSON:API', 'routes' => ['jsonapi.*'], 'accept' => 'never'],
+      'mcp' => ['label' => 'MCP', 'routes' => ['mcp_server.handle'], 'accept' => 'always'],
+    ];
+    $this->assertSame(['mcp'], $this->policy(['route_groups' => $groups])->getAcceptingGroups($routes));
+    $this->assertSame([], $this->policy()->getAcceptingGroups([]));
+  }
+
+  /**
    * A password limited to route groups only works in those groups.
    */
   public function testAllowsHonorsRouteGroups(): void {

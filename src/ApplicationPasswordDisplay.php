@@ -189,7 +189,11 @@ class ApplicationPasswordDisplay {
 
     $permissions = $password->getScopedPermissions();
     if ($permissions === []) {
-      $items[] = $this->t("All of the owner's permissions");
+      // Limited to roles, a password has what those roles grant, which is
+      // not everything its owner may do.
+      $items[] = $roles === []
+        ? $this->t("All of the owner's permissions")
+        : $this->t('All permissions of those roles');
     }
     else {
       $titles = array_map(fn (string $name): string => $this->getPermissionTitle($name), $permissions);

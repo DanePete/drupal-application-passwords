@@ -155,10 +155,10 @@ final class AuthenticatedApplicationPassword {
    *
    * - Limited to roles: the owner's roles that are in the scope (and that a
    *   creating account still holds).
-   * - Limited to permissions only: just "authenticated", so every check
-   *   keyed on a role (Views role access, block visibility, node grants by
-   *   role, hasRole()) fails closed instead of seeing roles whose
-   *   permissions were cut away.
+   * - Limited to permissions only: just "authenticated", so every check of
+   *   the current user's roles (Views role access, node grants by role,
+   *   hasRole()) fails closed instead of seeing roles whose permissions were
+   *   cut away.
    * - Made for another account, with neither: the roles owner and creator
    *   both hold now.
    * - Not limited: all of the owner's roles.

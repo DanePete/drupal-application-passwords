@@ -36,6 +36,16 @@ class ApplicationPasswordManager implements ApplicationPasswordManagerInterface 
   protected const CHUNK_SIZE = 50;
 
   /**
+   * The latest expiry that can be stored: 19 January 2038, 03:14:07 UTC.
+   *
+   * Core keeps timestamp fields in a signed 32-bit integer column on MySQL,
+   * MariaDB and PostgreSQL. A later expiry fails in the database when the
+   * password is saved (SQLite alone stores it), so it is refused here with
+   * a message instead.
+   */
+  protected const MAX_EXPIRY = 2147483647;
+
+  /**
    * Constructs the manager.
    */
   public function __construct(
@@ -98,6 +108,10 @@ class ApplicationPasswordManager implements ApplicationPasswordManagerInterface 
     $max_lifetime = (int) $config->get('max_lifetime');
     if ($expires !== NULL && $expires <= $now) {
       $errors['expires'] = $this->t('The expiry must be in the future.');
+    }
+    elseif ($expires !== NULL && $expires > static::MAX_EXPIRY) {
+      // The 17th is the last day that ends in time in every time zone.
+      $errors['expires'] = $this->t('The expiry is too far in the future. Choose a date before 18 January 2038.');
     }
     elseif ($max_lifetime > 0 && ($expires === NULL || $expires > $now + $max_lifetime)) {
       $errors['expires'] = $this->formatPlural((int) ceil($max_lifetime / 86400),

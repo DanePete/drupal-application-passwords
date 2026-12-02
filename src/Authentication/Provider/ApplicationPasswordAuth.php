@@ -99,6 +99,16 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
   public const FAILURE_ATTRIBUTE = '_application_passwords_failure';
 
   /**
+   * The request attribute holding the account the request runs as.
+   *
+   * Kept so the account, with its narrowed roles, can be put back after a
+   * container rebuild.
+   *
+   * @see \Drupal\application_passwords\EventSubscriber\ContainerRebuildSubscriber
+   */
+  public const ACCOUNT_ATTRIBUTE = '_application_passwords_account';
+
+  /**
    * Credentials already parsed, per request; FALSE when there are none.
    *
    * The authentication manager asks applies() several times per request.
@@ -227,8 +237,10 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
       $creator_cap === NULL ? NULL : $creator_cap['roles'],
       $creator_cap === NULL ? NULL : $creator_cap['permissions'],
     );
+    $account = $this->buildSession($owner, $current);
     $request->attributes->set(CurrentApplicationPasswordInterface::REQUEST_ATTRIBUTE, $current);
-    return $this->buildSession($owner, $current);
+    $request->attributes->set(self::ACCOUNT_ATTRIBUTE, $account);
+    return $account;
   }
 
   /**
@@ -322,14 +334,19 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
    * Builds the account the request runs as.
    *
    * Like core's cookie provider, a UserSession rather than the user entity:
-   * its roles are the password's effective roles, so role checks (hasRole(),
-   * Views role access, block visibility, node grants keyed on roles) see the
-   * scope. The user ID, name, email, time zone and languages are the
+   * its roles are the password's effective roles, so checks of the current
+   * user's roles (hasRole(), Views role access, node grants keyed on roles)
+   * see the scope. The user ID, name, email, time zone and languages are the
    * owner's, so ownership checks and authorship are unchanged.
+   *
+   * The user ID is passed on as the user entity has it, a string, as core's
+   * own session and user entities do. Core compares it strictly in places
+   * (Media's "own" permissions, workspace ownership, references to one's own
+   * new files), and as an integer it never equalled an entity's owner ID.
    */
   protected function buildSession(UserInterface $owner, AuthenticatedApplicationPassword $current): UserSession {
     return new UserSession([
-      'uid' => (int) $owner->id(),
+      'uid' => $owner->id(),
       'name' => $owner->getAccountName(),
       'mail' => $owner->getEmail(),
       'timezone' => $owner->getTimeZone(),
@@ -379,11 +396,11 @@ final class ApplicationPasswordAuth implements AuthenticationProviderInterface, 
    * Records a refusal and leaves the request anonymous.
    *
    * Every refusal dispatches AUTHENTICATION_FAILED. Only refusals of a
-   * genuine password are logged, at most once a day per password and
-   * reason; made-up passwords, wrong secrets and flood refusals are not, so
-   * neither an attack nor a forgotten client can flood the log. The messages
-   * carry the password ID and the reason only. (Core's logger still records
-   * the client address and user ID with every entry.)
+   * genuine password are logged here, at most once a day per password and
+   * reason; made-up passwords, wrong secrets and flood refusals are not. The
+   * messages carry the password ID and the reason only. (Core still logs
+   * the error response itself, as it does for every 401, 403 and 429, and
+   * records the client address and user ID with every entry.)
    *
    * @return null
    *   Always NULL, so callers can return it directly.

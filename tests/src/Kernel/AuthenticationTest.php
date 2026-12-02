@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\application_passwords\Kernel;
 
+use Drupal\application_passwords\ApplicationPasswordInterface;
 use Drupal\application_passwords\Authentication\Provider\ApplicationPasswordAuth;
 use Drupal\application_passwords\AuthenticatedApplicationPassword;
 use Drupal\application_passwords\CurrentApplicationPasswordInterface;
 use Drupal\application_passwords\Event\ApplicationPasswordAuthenticatedEvent;
 use Drupal\application_passwords\Event\ApplicationPasswordAuthenticationFailedEvent;
 use Drupal\application_passwords\Event\ApplicationPasswordEvents;
+use Drupal\application_passwords\EventSubscriber\UsageSubscriber;
 use Drupal\application_passwords\RoutePolicy;
 use Drupal\application_passwords\Token\Token;
 use Drupal\Core\Logger\RfcLogLevel;
@@ -20,16 +22,20 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
 use Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException;
+use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Routing\Route;
 
 /**
  * Tests the authentication provider.
  */
 #[CoversClass(ApplicationPasswordAuth::class)]
+#[CoversClass(UsageSubscriber::class)]
 #[Group('application_passwords')]
 #[RunTestsInSeparateProcesses]
 final class AuthenticationTest extends ApplicationPasswordsKernelTestBase {
@@ -207,6 +213,85 @@ final class AuthenticationTest extends ApplicationPasswordsKernelTestBase {
     $owner->block()->save();
     $this->assertRefused($this->apiRequest($second, 'acme-bot'), UnauthorizedHttpException::class, 401, ApplicationPasswordEvents::FAILURE_INVALID, NULL);
     $this->assertSame(0, $this->manager->countForUser((int) $owner->id()), 'Blocking revoked the passwords.');
+  }
+
+  /**
+   * Accounts blocked without the entity API are still refused.
+   *
+   * Blocking through the entity API revokes the passwords, so the request
+   * above never reaches the status checks. A status changed straight in the
+   * database (a bulk SQL update, an import) runs no hook: only the checks
+   * made on every request stand between the password and the account.
+   */
+  public function testAccountsBlockedBehindTheEntityApi(): void {
+    $owner = $this->createOwner(['access content'], 'acme-bot');
+    $creator = $this->createOwner([ApplicationPasswordAuth::CREATE_FOR_OTHERS_PERMISSION, 'access content'], 'acme-support');
+    $own = $this->createPassword($owner);
+    $made = $this->manager->create($owner, 'Made by support', ['notify' => FALSE], $creator);
+    $this->assertNotNull($this->authenticate($this->apiRequest($own->getPassword(), 'acme-bot')));
+    $this->assertNotNull($this->authenticate($this->apiRequest($made->getPassword(), 'acme-bot')));
+
+    $this->blockBehindEntityApi((int) $creator->id());
+    $this->assertRefused($this->apiRequest($made->getPassword(), 'acme-bot'), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_CREATOR, (int) $made->applicationPassword->id());
+    $this->assertNotNull($this->authenticate($this->apiRequest($own->getPassword(), 'acme-bot')), "The owner's own password does not depend on the creator.");
+
+    $this->blockBehindEntityApi((int) $owner->id());
+    $this->assertRefused($this->apiRequest($own->getPassword(), 'acme-bot'), AccessDeniedHttpException::class, 403, ApplicationPasswordEvents::FAILURE_ACCOUNT, (int) $own->applicationPassword->id());
+    $this->assertSame(2, $this->manager->countForUser((int) $owner->id()), 'Nothing was revoked: no hook ran.');
+  }
+
+  /**
+   * Blocks an account straight in the database, as a bulk update would.
+   */
+  protected function blockBehindEntityApi(int $uid): void {
+    $this->container->get('database')->update('users_field_data')
+      ->fields(['status' => 0])
+      ->condition('uid', $uid)
+      ->execute();
+    $this->container->get('entity_type.manager')->getStorage('user')->resetCache([$uid]);
+  }
+
+  /**
+   * Use is recorded when a request ends, and only if it succeeded.
+   *
+   * A request the route refused, or that failed, authenticated all the same;
+   * it must not show as a use.
+   */
+  public function testOnlySuccessfulRequestsAreRecordedAsUse(): void {
+    $owner = $this->createOwner([], 'acme-bot');
+    $new = $this->createPassword($owner);
+    $storage = $this->container->get('entity_type.manager')->getStorage('application_password');
+    $stored = static function () use ($storage, $new): ApplicationPasswordInterface {
+      $entity = $storage->loadUnchanged((int) $new->applicationPassword->id());
+      assert($entity instanceof ApplicationPasswordInterface);
+      return $entity;
+    };
+    $terminate = function (Request $request, int $status): void {
+      $event = new TerminateEvent($this->container->get('http_kernel'), $request, new Response('', $status));
+      $this->container->get('event_dispatcher')->dispatch($event, KernelEvents::TERMINATE);
+    };
+
+    $request = $this->apiRequest($new->getPassword(), 'acme-bot', TRUE, '198.51.100.7');
+    $this->assertNotNull($this->authenticate($request));
+    foreach ([403, 404, 500] as $status) {
+      $terminate($request, $status);
+      $this->assertNull($stored()->getLastUsedTime(), "A request that ended with $status is not a use.");
+    }
+
+    // A request without a password, and one whose password was refused.
+    $anonymous = Request::create('https://example.test/api');
+    $this->makeMainRequest($anonymous);
+    $terminate($anonymous, 200);
+    $refused = $this->apiRequest($new->getPassword(), 'northwind', TRUE, '198.51.100.7');
+    $this->assertNull($this->authenticate($refused));
+    $terminate($refused, 200);
+    $this->assertNull($stored()->getLastUsedTime());
+
+    $request = $this->apiRequest($new->getPassword(), 'acme-bot', TRUE, '198.51.100.7');
+    $this->assertNotNull($this->authenticate($request));
+    $terminate($request, 200);
+    $this->assertSame($this->container->get('datetime.time')->getCurrentTime(), $stored()->getLastUsedTime());
+    $this->assertSame('198.51.100.7', $stored()->getLastUsedIp());
   }
 
   /**

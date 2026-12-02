@@ -347,6 +347,13 @@ These routes always refuse passwords, whatever the configuration:
 A password limited to route groups works only on routes in those groups,
 plus the introspection endpoint.
 
+Authentication runs before routing, so a genuine password has made the
+request its owner's by the time a route turns it away, or no route is found.
+The 403 or 404 page is therefore built for an anonymous visitor, not for the
+owner: its menus, blocks and toolbar are site UI
+(`ErrorPageTest::testErrorPagesAreNotBuiltForTheOwner`). Errors on routes
+that do accept the password are still the owner's.
+
 ### What a scope covers
 
 A password can be limited by permission (a list of the owner's permissions),
@@ -379,9 +386,9 @@ next request.
 - Permissions that other modules' access policies grant or add. This
   module's policy runs after all others (priority -10000), so none can add to
   a scoped password (`testLaterPoliciesCannotWiden`).
-- Checks that look at roles: `hasRole()`, `getRoles()`, Views "Role" access
-  and block visibility by role. A password limited only to permissions acts
-  with no role but "authenticated", so these fail closed
+- Checks that look at the current user's roles: `hasRole()`, `getRoles()` and
+  Views "Role" access. A password limited only to permissions acts with no
+  role but "authenticated", so these fail closed
   (`testRoleChecksSeeNarrowedRoles`).
 - Node grants keyed on roles, which `hook_node_grants()` implementations
   compute from the current user's roles (same test).
@@ -412,7 +419,11 @@ next request.
   accounts** only to people trusted with those accounts.
 - Code that **loads the owner's user entity** and reads its roles directly
   (`User::load($uid)->getRoles()`) rather than the current user's. Its
-  `hasPermission()` is limited; its role list is not.
+  `hasPermission()` is limited; its role list is not. Block visibility by
+  role works this way: core hands its "User Role" condition the user entity,
+  so a block shown to a role is shown or hidden by all of the owner's roles
+  (same test). Blocks are not part of API responses, so this matters only
+  where a site renders pages for a password, such as its error pages.
 - **Group memberships and other non-role systems** under a role scope alone:
   the Group module still grants what the owner's group memberships allow,
   because memberships are not roles. Use a permission list to shut other
@@ -469,13 +480,20 @@ The module's log messages identify passwords by ID only: no user name, email,
 label or IP address. Drupal's logger itself still records the client address
 and user ID with every entry (dblog's hostname column, syslog's `!ip`).
 
-Only refusals of a genuine password are logged (expired, blocked owner,
-creator, IP, user name, plain HTTP, a subscriber's refusal), and each at most
-once a day per password and reason, so a forgotten client cannot flood the
-log. Made-up passwords, wrong secrets and flood refusals are never logged:
-for a wrong secret the log write would make a real identifier measurably
-slower to refuse than a made-up one. Every refusal still dispatches
-`AUTHENTICATION_FAILED`, for alerting.
+The module itself logs only refusals of a genuine password (expired, blocked
+owner, creator, IP, user name, plain HTTP, a subscriber's refusal), and each
+at most once a day per password and reason, so a forgotten client does not
+fill the log with them. It logs nothing for made-up passwords, wrong secrets
+and flood refusals: for a wrong secret the log write would make a real
+identifier measurably slower to refuse than a made-up one. Every refusal
+still dispatches `AUTHENTICATION_FAILED`, for alerting.
+
+Drupal core logs every error response on its own account, whatever caused
+it: a `401` or `429` as "client error" and a `403` as "access denied", with
+the path. So each refused request does leave one core entry, as a failed
+HTTP Basic login does. Those entries hold the path and the error message,
+never the password, its identifier or the account name
+(`ErrorPageTest::testCoreLogsRefusalsWithoutTheSecret`).
 
 The last-used IP is kept only as long as configured, and cron erases it.
 Usage is written straight to the table at most once per interval, so a busy
@@ -611,6 +629,13 @@ No. Only a hash is stored. Create a new one and revoke the old one.
 **Why can I not edit a password's scope?**
 Passwords are immutable, so a leaked password can never be widened. Create a
 new one with the scope you want.
+
+**How far ahead can a password expire?**
+Until 17 January 2038. Drupal core keeps timestamps in a 32-bit column on
+MySQL, MariaDB and PostgreSQL, which ends two days later, and the 17th is the
+last day that ends in time in every time zone. A later date is refused with a
+message. For a password that should outlive that, choose "Never" where the
+site allows it.
 
 **Does it replace core's HTTP Basic Authentication?**
 No. It coexists: account passwords keep going to `basic_auth`, and

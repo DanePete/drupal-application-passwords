@@ -11,9 +11,10 @@ use Symfony\Component\HttpFoundation\Request;
  * Dispatched when an application password is about to authenticate a request.
  *
  * Every built-in check has passed. A subscriber can still refuse, for example
- * to apply an organization-wide IP policy or a maintenance freeze; a refusal
- * is a 403 and counts as a failed attempt. Runs on every request that carries
- * an application password, so keep subscribers cheap.
+ * to apply an organization-wide IP policy or a maintenance freeze. A refusal
+ * is a 403, dispatches the failure event and is logged at most once a day; as
+ * the password is genuine, flood control does not count it. Runs on every
+ * request that carries an application password, so keep subscribers cheap.
  */
 final class ApplicationPasswordAuthenticatedEvent extends ApplicationPasswordEventBase {
 

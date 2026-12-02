@@ -392,13 +392,17 @@ final class ApplicationPasswordAddForm extends FormBase {
         ],
       ],
     ];
+    // A bearer token is only worth naming while the site accepts them.
+    $args = [
+      '%name' => $user->getAccountName(),
+      '%identifier' => $entity->getDisplayIdentifier(),
+    ];
     $form['user_name'] = [
       '#type' => 'html_tag',
       '#tag' => 'p',
-      '#value' => $this->t('Use it with the user name %name, or on its own as a bearer token. Its identifier, shown in lists and logs, is %identifier.', [
-        '%name' => $user->getAccountName(),
-        '%identifier' => $entity->getDisplayIdentifier(),
-      ]),
+      '#value' => $this->config('application_passwords.settings')->get('accept_bearer')
+        ? $this->t('Use it with the user name %name, or on its own as a bearer token. Its identifier, shown in lists and logs, is %identifier.', $args)
+        : $this->t('Use it with the user name %name. Its identifier, shown in lists and logs, is %identifier.', $args),
     ];
     $form['done'] = [
       '#type' => 'link',

@@ -106,6 +106,38 @@ class RoutePolicy {
   }
 
   /**
+   * Returns the route groups in which some route accepts passwords now.
+   *
+   * A group whose module is not installed matches no route, a group left at
+   * "where listed" may match only routes that list other credentials, and a
+   * group set to "never" accepts on none: a password works in none of them,
+   * so none of them should be named as an API that takes passwords.
+   *
+   * @param iterable<int|string, \Symfony\Component\Routing\Route> $routes
+   *   Routes keyed by name, such as the route provider's getAllRoutes().
+   *
+   * @return string[]
+   *   Route group IDs, in configured order.
+   */
+  public function getAcceptingGroups(iterable $routes): array {
+    $accepting = [];
+    foreach ($routes as $name => $route) {
+      $name = (string) $name;
+      $groups = $name === static::INTROSPECT_ROUTE ? [] : $this->getGroupsForRoute($name);
+      if ($groups && $this->acceptsRoute($name, $route)) {
+        $accepting += array_fill_keys($groups, TRUE);
+      }
+    }
+    $ids = [];
+    foreach (array_keys($this->getRouteGroups()) as $id) {
+      if (isset($accepting[$id])) {
+        $ids[] = (string) $id;
+      }
+    }
+    return $ids;
+  }
+
+  /**
    * Whether a route refuses application passwords whatever the settings.
    */
   public function isDenied(string $route_name, Route $route): bool {

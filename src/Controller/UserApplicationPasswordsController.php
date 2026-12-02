@@ -10,6 +10,7 @@ use Drupal\application_passwords\RoutePolicy;
 use Drupal\Component\Utility\Html;
 use Drupal\Core\Cache\CacheableMetadata;
 use Drupal\Core\Controller\ControllerBase;
+use Drupal\Core\Routing\RouteProviderInterface;
 use Drupal\Core\Url;
 use Drupal\user\UserInterface;
 
@@ -25,6 +26,7 @@ final class UserApplicationPasswordsController extends ControllerBase {
     protected ApplicationPasswordManagerInterface $manager,
     protected ApplicationPasswordDisplay $display,
     protected RoutePolicy $routePolicy,
+    protected RouteProviderInterface $routeProvider,
   ) {}
 
   /**
@@ -60,10 +62,14 @@ final class UserApplicationPasswordsController extends ControllerBase {
       : $this->t('%name has no application passwords.', ['%name' => $user->getDisplayName()]));
 
     if ($passwords) {
+      // Not everyone who may see the list may empty it: someone who creates
+      // passwords for other accounts may not revoke them.
+      $revoke_all = Url::fromRoute('application_passwords.revoke_all', ['user' => $user->id()]);
       $build['revoke_all'] = [
         '#type' => 'link',
         '#title' => $this->formatPlural(count($passwords), 'Revoke the application password', 'Revoke all @count application passwords'),
-        '#url' => Url::fromRoute('application_passwords.revoke_all', ['user' => $user->id()]),
+        '#url' => $revoke_all,
+        '#access' => $revoke_all->access($this->currentUser()),
         '#attributes' => ['class' => ['button', 'button--danger']],
       ];
     }
@@ -97,12 +103,19 @@ final class UserApplicationPasswordsController extends ControllerBase {
   protected function buildUsage(UserInterface $user): array {
     $base_url = Url::fromRoute('<front>')->setAbsolute()->toString();
     $name = $user->getAccountName();
-    $groups = array_map(static fn (array $group): string => (string) $group['label'], $this->routePolicy->getRouteGroups());
+    // Only the groups a password works in now: not those of modules that are
+    // not installed, nor those set to refuse passwords.
+    $groups = array_intersect_key($this->routePolicy->getRouteGroups(), array_flip($this->routePolicy->getAcceptingGroups($this->routeProvider->getAllRoutes())));
+    $labels = array_map(static fn (array $group): string => (string) $group['label'], $groups);
+    $introspect = Url::fromRoute(RoutePolicy::INTROSPECT_ROUTE)->toString();
 
     $build = [
       '#type' => 'details',
       '#title' => $this->t('How to use an application password'),
       '#open' => FALSE,
+      // The APIs named below follow the router: core invalidates this tag
+      // whenever routes are rebuilt, as when an API module is installed.
+      '#cache' => ['tags' => ['routes']],
     ];
     $build['basic'] = [
       '#type' => 'html_tag',
@@ -126,16 +139,16 @@ final class UserApplicationPasswordsController extends ControllerBase {
         '#value' => 'Authorization: Bearer APPLICATION_PASSWORD',
       ];
     }
-    if ($groups) {
-      $build['groups'] = [
-        '#type' => 'html_tag',
-        '#tag' => 'p',
-        '#value' => $this->t('This site accepts application passwords for: @groups. A client can check which password it is using at %path.', [
-          '@groups' => implode(', ', $groups),
-          '%path' => Url::fromRoute(RoutePolicy::INTROSPECT_ROUTE)->toString(),
-        ]),
-      ];
-    }
+    $build['groups'] = [
+      '#type' => 'html_tag',
+      '#tag' => 'p',
+      '#value' => $labels
+        ? $this->t('This site accepts application passwords for: @groups. A client can check which password it is using at %path.', [
+          '@groups' => implode(', ', $labels),
+          '%path' => $introspect,
+        ])
+        : $this->t('A client can check which password it is using at %path.', ['%path' => $introspect]),
+    ];
     return $build;
   }
 

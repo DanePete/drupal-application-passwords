@@ -129,6 +129,39 @@ final class ApplicationPasswordManagerTest extends ApplicationPasswordsKernelTes
   }
 
   /**
+   * An expiry the database cannot store is refused, not left to the database.
+   *
+   * Core keeps timestamp fields in a signed 32-bit column on MySQL, MariaDB
+   * and PostgreSQL, which ends on 19 January 2038. SQLite stores anything, so
+   * only the validation can tell on every database.
+   */
+  public function testExpiryMustBeStorable(): void {
+    $owner = $this->createOwner([], 'acme-ci');
+    $last_second = 2147483647;
+
+    $errors = $this->manager->validate($owner, 'Far future', ['expires' => $last_second + 1]);
+    $this->assertArrayHasKey('expires', $errors);
+    $this->assertStringContainsString('2038', (string) $errors['expires']);
+    $this->assertArrayHasKey('expires', $this->manager->validate($owner, 'Year 2100', ['expires' => 4102444800]));
+
+    // The last second that fits is accepted and comes back as it was stored.
+    $this->assertSame([], $this->manager->validate($owner, 'Last second', ['expires' => $last_second]));
+    $created = $this->createPassword($owner, ['expires' => $last_second], 'Last second')->applicationPassword;
+    $stored = $this->container->get('entity_type.manager')->getStorage('application_password')->loadUnchanged((int) $created->id());
+    $this->assertInstanceOf(ApplicationPasswordInterface::class, $stored);
+    $this->assertSame($last_second, $stored->getExpiry());
+
+    try {
+      $this->createPassword($owner, ['expires' => $last_second + 1], 'Far future');
+      $this->fail('A password whose expiry cannot be stored was created.');
+    }
+    catch (\InvalidArgumentException $exception) {
+      $this->assertStringContainsString('2038', $exception->getMessage());
+    }
+    $this->assertSame(1, $this->manager->countForUser((int) $owner->id()));
+  }
+
+  /**
    * Blocked accounts cannot get new passwords.
    */
   public function testValidationRejectsBlockedOwner(): void {

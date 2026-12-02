@@ -11,11 +11,14 @@ use Drupal\application_passwords\Cache\Context\ScopedCacheContextBase;
 use Drupal\application_passwords\Cache\Context\ScopedIsSuperUserCacheContext;
 use Drupal\application_passwords\Cache\Context\ScopedUserCacheContext;
 use Drupal\application_passwords\Cache\Context\ScopedUserRolesCacheContext;
+use Drupal\application_passwords\EventSubscriber\ContainerRebuildSubscriber;
 use Drupal\application_passwords\PageCache\DisallowApplicationPasswordRequests;
 use Drupal\application_passwords_test\AcmeGrantAccessPolicy;
 use Drupal\application_passwords_test\AcmeScopeAccessPolicy;
 use Drupal\Core\Cache\CacheableMetadata;
+use Drupal\Core\Condition\ConditionInterface;
 use Drupal\Core\PageCache\RequestPolicyInterface;
+use Drupal\Core\Plugin\ContextAwarePluginInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\Core\Session\UserSession;
@@ -43,6 +46,7 @@ use Symfony\Component\HttpFoundation\Request;
 #[CoversClass(ScopedUserRolesCacheContext::class)]
 #[CoversClass(ScopedIsSuperUserCacheContext::class)]
 #[CoversClass(DisallowApplicationPasswordRequests::class)]
+#[CoversClass(ContainerRebuildSubscriber::class)]
 #[Group('application_passwords')]
 #[RunTestsInSeparateProcesses]
 final class PermissionScopeTest extends ApplicationPasswordsKernelTestBase {
@@ -169,6 +173,14 @@ final class PermissionScopeTest extends ApplicationPasswordsKernelTestBase {
     $this->assertNotNull($limited);
     $this->assertFalse($views_role->access($limited), 'A permission-limited password fails role checks.');
     $this->assertSame([crc32(AccountInterface::AUTHENTICATED_ROLE)], $grants($limited)['acme_role']);
+    // Block visibility by role is not such a check, as the README says under
+    // "What it does not reach": core hands its "User Role" condition the
+    // user entity loaded from storage, which has all of the owner's roles.
+    $user_role = $this->container->get('plugin.manager.condition')->createInstance('user_role', ['roles' => ['editor' => 'editor']]);
+    $this->assertInstanceOf(ConditionInterface::class, $user_role);
+    $this->assertInstanceOf(ContextAwarePluginInterface::class, $user_role);
+    $user_role->setContext('user', $this->container->get('user.current_user_context')->getRuntimeContexts(['current_user'])['current_user']);
+    $this->assertTrue($user_role->evaluate(), 'The "User Role" condition reads the user entity, not the request.');
 
     $editor = $this->authenticate($this->apiRequest($tokens['editor'], 'acme-editor'));
     $this->assertNotNull($editor);
@@ -333,6 +345,44 @@ final class PermissionScopeTest extends ApplicationPasswordsKernelTestBase {
     $this->assertNotNull($role);
     $this->assertTrue($role->hasPermission('access site reports'));
     $this->assertFalse($role->hasPermission('administer site configuration'));
+  }
+
+  /**
+   * A container rebuild during the request keeps the narrowed roles.
+   *
+   * Clearing all caches, or installing a module or a theme, rebuilds the
+   * container. Core then restores the current user from its ID alone, as the
+   * full user entity with every role the owner has, so role checks made
+   * later in the same request saw roles the password was not given.
+   */
+  public function testScopeSurvivesContainerRebuild(): void {
+    $role_token = $this->createPassword($this->owner, ['roles' => ['editor']], 'Role')->getPassword();
+    $permission_token = $this->createPassword($this->owner, ['permissions' => ['access site reports']], 'Permission')->getPassword();
+    $expected = [
+      'role' => [AccountInterface::AUTHENTICATED_ROLE, 'editor'],
+      'permission' => [AccountInterface::AUTHENTICATED_ROLE],
+    ];
+    foreach ($expected as $kind => $roles) {
+      $token = $kind === 'role' ? $role_token : $permission_token;
+      $this->assertNotNull($this->authenticate($this->apiRequest($token, 'acme-editor')));
+      $this->assertEqualsCanonicalizing($roles, $this->container->get('current_user')->getRoles(), "Before, $kind scope.");
+
+      $this->container->get('kernel')->rebuildContainer();
+      $current_user = \Drupal::currentUser();
+      $this->assertSame((int) $this->owner->id(), (int) $current_user->id());
+      $this->assertEqualsCanonicalizing($roles, $current_user->getRoles(), "After, $kind scope.");
+      $this->assertFalse($current_user->hasRole('reviewer'), "After, $kind scope.");
+      $this->assertTrue($current_user->hasPermission('access site reports'), "After, $kind scope.");
+      $this->assertFalse($current_user->hasPermission('view the administration theme'), "After, $kind scope.");
+    }
+
+    // An account switched in when the container is rebuilt is left alone: it
+    // is not the password's owner, and core restores it by its own ID.
+    $this->assertNotNull($this->authenticate($this->apiRequest($role_token, 'acme-editor')));
+    \Drupal::service('account_switcher')->switchTo($this->twin);
+    \Drupal::service('kernel')->rebuildContainer();
+    $this->assertSame((int) $this->twin->id(), (int) \Drupal::currentUser()->id());
+    $this->assertTrue(\Drupal::currentUser()->hasRole('reviewer'), 'The other account keeps its own roles.');
   }
 
   /**

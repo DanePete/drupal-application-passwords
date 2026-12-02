@@ -312,6 +312,26 @@ final class HttpAuthenticationTest extends BrowserTestBase {
   }
 
   /**
+   * The account page names the APIs that accept passwords here, no others.
+   *
+   * The shipped route groups include GraphQL and MCP, whose modules are not
+   * installed, and REST, which has no resource here: none of them is an API
+   * a password works on. Nor is JSON:API once its group is set to "never".
+   */
+  public function testUsageNamesOnlyAcceptingApis(): void {
+    $this->drupalLogin($this->owner);
+    $page = "/user/{$this->owner->id()}/application-passwords";
+    $this->drupalGet($page);
+    $this->assertSession()->pageTextContains('This site accepts application passwords for: JSON:API.');
+    $this->assertSession()->pageTextContains('A client can check which password it is using at');
+
+    $this->config('application_passwords.settings')->set('route_groups.jsonapi.accept', 'never')->save();
+    $this->drupalGet($page);
+    $this->assertSession()->pageTextNotContains('This site accepts application passwords for');
+    $this->assertSession()->pageTextContains('A client can check which password it is using at');
+  }
+
+  /**
    * A revoked or expired password fails on the next request, cache or not.
    */
   public function testRevocationIsImmediate(): void {
