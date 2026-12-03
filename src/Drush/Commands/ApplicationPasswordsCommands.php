@@ -253,19 +253,32 @@ final class ApplicationPasswordsCommands extends DrushCommands {
 
   /**
    * Loads an account by user ID, email address or user name.
+   *
+   * User names may hold "@" or be all digits, so one text can name several
+   * accounts: one by its name, another by its email address or user ID.
+   * Picking one of them would create or revoke credentials of an account
+   * nobody meant, so every reading is tried and an ambiguous text is
+   * refused.
    */
   protected function loadUser(string $identifier): UserInterface {
     $storage = $this->entityTypeManager->getStorage('user');
-    $account = NULL;
-    if (ctype_digit($identifier)) {
-      $account = $storage->load($identifier);
+    $matches = $storage->loadByProperties(['name' => $identifier]);
+    if (str_contains($identifier, '@')) {
+      $matches += $storage->loadByProperties(['mail' => $identifier]);
     }
-    if ($account === NULL) {
-      $property = str_contains($identifier, '@') ? 'mail' : 'name';
-      $matches = $storage->loadByProperties([$property => $identifier]);
-      $account = reset($matches) ?: NULL;
+    if (ctype_digit($identifier) && ($account = $storage->load($identifier))) {
+      $matches[(int) $account->id()] = $account;
     }
-    if (!$account instanceof UserInterface || $account->isAnonymous()) {
+    // The anonymous account (user ID 0) can hold no passwords.
+    unset($matches[0]);
+    if (count($matches) > 1) {
+      throw new \InvalidArgumentException(dt('"@identifier" matches more than one account (user IDs @ids). Give the user ID, name or email address of the one you mean.', [
+        '@identifier' => $identifier,
+        '@ids' => implode(', ', array_keys($matches)),
+      ]));
+    }
+    $account = reset($matches);
+    if (!$account instanceof UserInterface) {
       throw new \InvalidArgumentException(dt('No account matches "@identifier".', ['@identifier' => $identifier]));
     }
     return $account;

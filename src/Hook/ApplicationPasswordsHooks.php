@@ -13,6 +13,7 @@ use Drupal\application_passwords\Password\RehashTrackingPassword;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Access\AccessResult;
 use Drupal\Core\Access\AccessResultInterface;
+use Drupal\Core\Cache\CacheTagsInvalidatorInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Datetime\DateFormatterInterface;
@@ -54,6 +55,7 @@ final class ApplicationPasswordsHooks {
     protected TimeInterface $time,
     protected EventDispatcherInterface $eventDispatcher,
     protected DateFormatterInterface $dateFormatter,
+    protected CacheTagsInvalidatorInterface $cacheTagsInvalidator,
     #[Autowire(service: 'application_passwords.password')]
     protected RehashTrackingPassword $rehashTracker,
     #[Autowire(service: 'logger.channel.application_passwords')]
@@ -256,26 +258,41 @@ final class ApplicationPasswordsHooks {
    * Implements hook_cron().
    *
    * Erases last-used IP addresses past their retention, and deletes passwords
-   * that have been expired for longer than the expired retention. Both are
-   * bounded: one UPDATE, and at most PURGE_BATCH deletions per run.
+   * that have been expired for longer than the expired retention. Addresses
+   * are erased with one UPDATE per 500 passwords, and at most PURGE_BATCH
+   * passwords are deleted per run.
    */
   #[Hook('cron')]
   public function cron(): void {
     $config = $this->configFactory->get('application_passwords.settings');
     $now = $this->time->getCurrentTime();
 
+    // The addresses are erased behind the entity API, so whatever cached a
+    // rendering of these passwords (the owner's tab, the overview, a view) is
+    // invalidated by their cache tags here: it would otherwise keep showing
+    // an erased address long past the retention period.
     $ip_retention = (int) $config->get('ip_retention');
-    $erase_ips = $this->database->update('application_password')
-      ->fields(['last_used_ip' => NULL])
+    $find_ips = $this->database->select('application_password', 'ap')
+      ->fields('ap', ['id'])
       ->isNotNull('last_used_ip');
     if ($ip_retention > 0) {
-      $erase_ips->condition('last_used', $now - $ip_retention, '<');
+      $find_ips->condition('last_used', $now - $ip_retention, '<');
     }
-    if ($erase_ips->execute()) {
-      $this->entityTypeManager->getStorage('application_password')->resetCache();
+    $ids = array_map('intval', $find_ips->execute()?->fetchCol() ?? []);
+    $storage = $this->entityTypeManager->getStorage('application_password');
+    foreach (array_chunk($ids, 500) as $chunk) {
+      $erase_ips = $this->database->update('application_password')
+        ->fields(['last_used_ip' => NULL])
+        ->condition('id', $chunk, 'IN');
+      if ($ip_retention > 0) {
+        // A use recorded since the select keeps its new address.
+        $erase_ips->condition('last_used', $now - $ip_retention, '<');
+      }
+      $erase_ips->execute();
+      $storage->resetCache($chunk);
+      $this->cacheTagsInvalidator->invalidateTags(array_map(static fn (int $id): string => 'application_password:' . $id, $chunk));
     }
 
-    $storage = $this->entityTypeManager->getStorage('application_password');
     $ids = $storage->getQuery()
       ->accessCheck(FALSE)
       ->condition('expires', $now - (int) $config->get('expired_retention'), '<')

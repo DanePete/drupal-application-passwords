@@ -143,7 +143,12 @@ same for another account, such as a service account, at
   passwords for other accounts** (it works again if they regain it);
 - records its creator, shown in every list and in introspection;
 - is announced to the account by email (configurable);
-- is revoked if the creator's account is blocked or deleted.
+- is revoked if the creator's account is blocked or deleted, but not when
+  the creator changes their own password. It belongs to the account it was
+  made for, not to its creator, and a service account's passwords should not
+  break on every routine rotation of an administrator's password. If the
+  creator's account may be compromised, block it: that revokes every password
+  it made for others.
 
 Such a password acts as the account, so it also reaches what belongs to the
 account: its content, through "own" permissions both hold (such as "Edit own
@@ -225,6 +230,16 @@ drush application-passwords:revoke --user=ci-bot -y   # all of an account's
 ```
 
 Short aliases: `ap-create`, `ap-list`, `ap-revoke`.
+
+An account is named by its user ID, user name or email address. User names
+may contain "@" or be all digits, so if the text names one account by its
+user name and another by its email address or user ID, the command refuses
+it and asks for an identifier that names only one.
+
+`drush sql:sanitize` (Drush 13.7 or later) also erases the last-used IP
+addresses of application passwords and the failed attempts counted per IP
+address, as it does other personal data. The passwords keep working on the
+sanitized copy, IP limits included.
 
 ## Architecture
 
@@ -466,6 +481,12 @@ stores a response, so it is never cached.
 
 ### Revocation on password change
 
+The setting revokes the passwords of the account whose password changed,
+including those others made for it. It does not revoke the passwords an
+account made for other accounts: those belong to the other accounts, and
+revoking them on every routine change of the creator's password would break
+service accounts. Blocking or deleting the creator revokes them.
+
 When a stored hash is out of date (for example after PHP 8.4 raised bcrypt's
 default cost), core rehashes the password at the next login and saves the
 account. By then the plain text is gone and the stored hash differs either
@@ -495,7 +516,10 @@ HTTP Basic login does. Those entries hold the path and the error message,
 never the password, its identifier or the account name
 (`ErrorPageTest::testCoreLogsRefusalsWithoutTheSecret`).
 
-The last-used IP is kept only as long as configured, and cron erases it.
+The last-used IP is kept only as long as configured, and cron erases it,
+also from cached pages that list the password. `drush sql:sanitize` erases
+every last-used IP and the failed attempts counted per IP address. The module
+stores no other request data, such as user agents.
 Usage is written straight to the table at most once per interval, so a busy
 integration does not save the entity on every request.
 

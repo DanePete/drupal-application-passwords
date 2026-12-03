@@ -9,6 +9,7 @@ use Drupal\application_passwords\Event\ApplicationPasswordEvents;
 use Drupal\application_passwords\Event\ApplicationPasswordRevokedEvent;
 use Drupal\application_passwords\Hook\ApplicationPasswordsHooks;
 use Drupal\application_passwords\Token\Token;
+use Drupal\Core\Cache\Cache;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -40,6 +41,30 @@ final class CronTest extends ApplicationPasswordsKernelTestBase {
     $this->config('application_passwords.settings')->set('ip_retention', 0)->save();
     $this->container->get('cron')->run();
     $this->assertNull($this->reload($recent)->getLastUsedIp());
+  }
+
+  /**
+   * Erasing an IP also erases it from cached lists of passwords.
+   *
+   * Cron erases the addresses with one query, behind the entity API. A list
+   * of passwords rendered before (the owner's tab, the overview) is cached by
+   * its cache tags, and would keep showing the erased address, long past the
+   * retention period, unless cron invalidates them.
+   */
+  public function testIpErasureReachesCachedLists(): void {
+    $owner = $this->createOwner();
+    $now = $this->container->get('datetime.time')->getCurrentTime();
+    $old = $this->insertPassword($owner, ['last_used' => $now - 40 * 86400, 'last_used_ip' => '203.0.113.1']);
+
+    // What a list renders for this password, cached by the password's own
+    // cache tags, as a table row or a Views row is.
+    $render_cache = $this->container->get('cache.render');
+    $render_cache->set('acme_list', 'from 203.0.113.1', Cache::PERMANENT, $this->reload($old)->getCacheTags());
+    $this->assertNotFalse($render_cache->get('acme_list'));
+
+    $this->container->get('cron')->run();
+    $this->assertNull($this->reload($old)->getLastUsedIp());
+    $this->assertFalse($render_cache->get('acme_list'), 'A cached list showing the erased address is invalidated.');
   }
 
   /**
