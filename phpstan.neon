@@ -17,13 +17,14 @@ parameters:
     -
       identifier: nonAbstractTestClass.NameNoSuffixTest
       path: tests/src/Benchmark/AuthenticationBenchmark.php
-    # Drupal 12 declares KernelTestBase::$container as ?ContainerBuilder,
-    # because register() fills it in before setUp(); it is never NULL while
-    # a test method runs. Drupal 11 leaves the property untyped, so this
-    # matches only on 12.
+    # Drupal 12 declares KernelTestBase::$container as nullable, because
+    # register() fills it in before setUp(); it is never NULL while a test
+    # method runs. 12.0 declares ?ContainerBuilder and the 12.x branch
+    # ?ContainerInterface, so the message matches both. Drupal 11 leaves the
+    # property untyped, so this matches only on 12.
     -
       identifier: method.nonObject
-      message: '#^Cannot call method \w+\(\) on Drupal\\Core\\DependencyInjection\\ContainerBuilder\|null\.$#'
+      message: '#^Cannot call method \w+\(\) on (Drupal\\Core\\DependencyInjection\\ContainerBuilder|Symfony\\Component\\DependencyInjection\\ContainerInterface)\|null\.$#'
       paths:
         - tests/src/Kernel/*
         - tests/src/Benchmark/*

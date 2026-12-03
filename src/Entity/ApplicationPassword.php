@@ -61,7 +61,15 @@ use Drupal\user\UserInterface;
 )]
 class ApplicationPassword extends ContentEntityBase implements ApplicationPasswordInterface {
 
-  use EntityOwnerTrait;
+  // The trait's methods have no native return types, which Drupal 12 reports
+  // as a deprecation in every class that uses it; the methods below add them
+  // and keep the trait's behavior.
+  use EntityOwnerTrait {
+    getOwner as private traitGetOwner;
+    setOwner as private traitSetOwner;
+    getOwnerId as private traitGetOwnerId;
+    setOwnerId as private traitSetOwnerId;
+  }
 
   /**
    * Why the password is being revoked; not stored.
@@ -166,6 +174,39 @@ class ApplicationPassword extends ContentEntityBase implements ApplicationPasswo
       ->setSetting('is_ascii', TRUE);
 
     return $fields;
+  }
+
+  /**
+   * {@inheritdoc}
+   *
+   * NULL when the owner field is empty or names an account that no longer
+   * exists, as with the trait.
+   */
+  public function getOwner(): ?UserInterface {
+    return $this->traitGetOwner();
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function setOwner(UserInterface $account): static {
+    return $this->traitSetOwner($account);
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function getOwnerId(): ?int {
+    // Storage hands back IDs as strings; the interface promises int|null.
+    $id = $this->traitGetOwnerId();
+    return $id === NULL ? NULL : (int) $id;
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function setOwnerId($uid): static {
+    return $this->traitSetOwnerId($uid);
   }
 
   /**
